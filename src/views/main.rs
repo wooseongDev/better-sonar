@@ -1,9 +1,11 @@
+mod devices;
 mod editor;
 mod mixer;
 mod volume_slider;
 
 use std::rc::Rc;
 
+use self::devices::{Device, DeviceSelect};
 use super::{hint, title};
 use crate::{
     app::{Event, Notice},
@@ -22,6 +24,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
     alert::Alert,
     button::{Button, ButtonVariants},
+    tab::{Tab, TabBar},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,28 +32,6 @@ enum Page {
     Mixer,
     Devices,
     Settings,
-}
-#[derive(Clone, Copy, PartialEq)]
-enum Device {
-    Personal,
-    Stream,
-    Mic,
-}
-impl Device {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Personal => "Personal 출력",
-            Self::Stream => "Stream 출력",
-            Self::Mic => "마이크 입력",
-        }
-    }
-    fn current(self, s: &AppSnapshot) -> (Option<&str>, Option<&str>) {
-        match self {
-            Self::Personal => (s.personal_device_id.as_deref(), s.personal_device_name.as_deref()),
-            Self::Stream => (s.stream_device_id.as_deref(), s.stream_device_name.as_deref()),
-            Self::Mic => (s.mic_device_id.as_deref(), s.mic_device_name.as_deref()),
-        }
-    }
 }
 
 type PopupResize = Rc<dyn Fn(i32, &Window, &App)>;
@@ -65,7 +46,7 @@ pub(crate) struct MainView {
     focus: FocusHandle,
     page: Page,
     stream: bool,
-    picker: Option<Device>,
+    devices: [DeviceSelect; 3],
     layout: Option<Layout>,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,7 +85,12 @@ impl MainView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut subscriptions = vec![
-            cx.observe(&snapshot, |_, _, cx| cx.notify()),
+            cx.observe_in(&snapshot, window, |view, _, window, cx| {
+                for device in &mut view.devices {
+                    device.sync(&view.snapshot, window, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&notice, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |view, window, cx| {
                 if view.snapshot.read(cx).settings.theme == ThemePreference::System {
@@ -124,6 +110,16 @@ impl MainView {
         if let Some(updates) = &updates {
             subscriptions.push(cx.observe(updates, |_, _, cx| cx.notify()))
         }
+        let devices = Device::ALL.map(|target| {
+            let device = DeviceSelect::new(target, &snapshot, window, cx);
+            subscriptions.push(cx.subscribe(&device.state, move |view, _, event, cx| {
+                devices::confirm(view, target, event, cx);
+            }));
+            if popup.is_some() && target == Device::Personal {
+                subscriptions.push(cx.observe(&device.state, |_, _, cx| cx.notify()));
+            }
+            device
+        });
         Self {
             snapshot,
             settings,
@@ -134,7 +130,7 @@ impl MainView {
             focus,
             page: Page::Mixer,
             stream: false,
-            picker: None,
+            devices,
             layout: None,
             _subscriptions: subscriptions,
         }
@@ -142,7 +138,6 @@ impl MainView {
 
     pub(crate) fn show_mixer(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Mixer;
-        self.picker = None;
         self.layout = None;
         self.stream = false;
         cx.notify();
@@ -168,29 +163,66 @@ impl MainView {
         if self.popup.is_some() {
             return bar.child(self.status(cx));
         }
-        let mut tabs = row();
-        for (label, page) in [("믹서", Page::Mixer), ("장치", Page::Devices), ("설정", Page::Settings)] {
-            tabs = tabs.child(
-                Button::new(label)
-                    .ghost()
-                    .label(label)
-                    .when(self.page == page, |b| b.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.page = page;
-                        view.picker = None;
-                        view.layout = None;
-                        view.stream = false;
-                        if let Some(form) = &view.settings {
-                            form.update(cx, |form, cx| {
-                                form.devices_page = page == Page::Devices;
-                                cx.notify()
-                            })
-                        }
-                        cx.notify()
-                    })),
-            );
+        bar.child(self.tabs(
+            "pages",
+            ["믹서", "장치", "설정"],
+            192.,
+            self.page as usize,
+            Self::select_page,
+            cx,
+        ))
+    }
+
+    fn select_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.page = [Page::Mixer, Page::Devices, Page::Settings][index];
+        self.layout = None;
+        self.stream = false;
+        if let Some(form) = &self.settings {
+            form.update(cx, |form, cx| {
+                form.devices_page = self.page == Page::Devices;
+                cx.notify()
+            });
         }
-        bar.child(tabs)
+        cx.notify()
+    }
+
+    fn tabs<const N: usize>(
+        &self,
+        id: &'static str,
+        labels: [&'static str; N],
+        width: f32,
+        selected: usize,
+        select: fn(&mut Self, usize, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<N> {
+        let border = cx.theme().ring;
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .focusable()
+            .tab_stop(true)
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(|d| d.border_color(border))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let index = match event.keystroke.key.as_str() {
+                    "left" => (selected + N - 1) % N,
+                    "right" => (selected + 1) % N,
+                    _ => return,
+                };
+                select(view, index, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                TabBar::new(id)
+                    .segmented()
+                    .small()
+                    .w(px(width))
+                    .children(labels.map(|label| Tab::new().label(label).flex_1()))
+                    .selected_index(selected)
+                    .on_click(cx.listener(move |view, index: &usize, _, cx| select(view, *index, cx))),
+            )
     }
     fn status(&self, cx: &App) -> Div {
         let connected = self.snapshot.read(cx).status == ConnectionStatus::Connected;
@@ -208,90 +240,11 @@ impl MainView {
                 "연결 대기 중"
             })
     }
-    fn device(&self, target: Device, cx: &Context<Self>) -> Div {
-        let s = self.snapshot.read(cx);
-        let (_, name) = target.current(s);
-        let mut container = column().flex_1().gap_1();
-        if self.popup.is_none() {
-            container = container.child(hint(cx, target.label().into()))
-        }
-        container.child(
-            pair()
-                .id(target.label())
-                .h(px(40.))
-                .px_3()
-                .rounded_md()
-                .bg(cx.theme().group_box)
-                .hover(|d| d.bg(cx.theme().accent))
-                .cursor_pointer()
-                .child(icon(match target {
-                    Device::Mic => "Mic",
-                    Device::Stream => "speaker",
-                    _ => "head",
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(name.unwrap_or("장치 선택").to_owned()),
-                )
-                .child(IconName::ChevronDown)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.picker = Some(target);
-                    cx.notify()
-                })),
-        )
-    }
-    fn devices(&self, target: Device, cx: &Context<Self>) -> Div {
-        let s = self.snapshot.read(cx);
-        let devices = if target == Device::Mic {
-            &s.input_devices
-        } else {
-            &s.devices
-        };
-        let mut list = column()
-            .gap_1()
-            .child(row().child(self.back(cx)).child(title(target.label())));
-        let mut empty = true;
-        for (idx, device) in devices.iter().enumerate().filter(|(_, d)| d.state == "active") {
-            empty = false;
-            let id = device.id.clone();
-            let active = target.current(s).0 == Some(&id);
-            list = list.child(
-                row()
-                    .id(("pick", idx))
-                    .min_h(px(44.))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(cx.theme().group_box).text_color(cx.theme().slider_bar))
-                    .hover(|d| d.bg(cx.theme().accent))
-                    .child(div().flex_1().child(device.name.clone()))
-                    .when(active, |d| d.child(IconName::Check))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let action = match target {
-                            Device::Personal => SonarAction::Personal(id.clone()),
-                            Device::Stream => SonarAction::Stream(id.clone()),
-                            Device::Mic => SonarAction::Mic(id.clone()),
-                        };
-                        let _ = view.events.try_send(Event::Sonar(action));
-                        view.picker = None;
-                        cx.notify()
-                    })),
-            );
-        }
-        if empty {
-            list = list.child(hint(cx, "사용 가능한 장치가 없습니다".into()))
-        }
-        list
-    }
     fn back(&self, cx: &Context<Self>) -> Button {
         Button::new("back")
             .ghost()
             .icon(IconName::ArrowLeft)
             .on_click(cx.listener(|view, _, _, cx| {
-                view.picker = None;
                 view.layout = None;
                 cx.notify()
             }))
@@ -307,7 +260,7 @@ impl Render for MainView {
             .p_4()
             .text_sm()
             .text_color(cx.theme().foreground);
-        if !mini || (self.layout.is_none() && self.picker.is_none()) {
+        if !mini || self.layout.is_none() {
             body = body.child(self.header(cx))
         }
         if let Some(notice) = self.notice.read(cx).clone() {
@@ -332,17 +285,13 @@ impl Render for MainView {
         }
         if let Some(layout) = self.layout {
             body = body.child(self.editor(layout, cx))
-        } else if let Some(picker) = self.picker {
-            body = body.child(self.devices(picker, cx))
         } else if let (Some(settings), Some(updates)) = (&self.settings, &self.updates) {
             body = match self.page {
                 Page::Mixer => body.child(self.mixer(cx)),
                 Page::Devices => body
                     .child(title("오디오 장치"))
                     .when(s.status == ConnectionStatus::Connected, |d| {
-                        d.children(
-                            [Device::Personal, Device::Stream, Device::Mic].map(|target| self.device(target, cx)),
-                        )
+                        d.children(Device::ALL.map(|target| self.device(target, cx)))
                     })
                     .when(
                         s.status != ConnectionStatus::Connected || s.settings.has_missing_output(&s.devices),
@@ -366,6 +315,9 @@ impl Render for MainView {
         } else {
             body = body.child(self.mixer(cx))
         }
+        if mini && self.layout.is_none() && s.status == ConnectionStatus::Connected {
+            body = body.min_h(self.devices[Device::Personal as usize].menu_height(cx));
+        }
         div()
             .when_some(self.popup.clone(), |root, resize| {
                 root.on_children_prepainted(move |children, window, cx| {
@@ -383,7 +335,6 @@ impl Render for MainView {
                     if view.popup.is_some() {
                         let _ = view.events.try_send(Event::Dismiss);
                     } else {
-                        view.picker = None;
                         view.layout = None;
                         cx.notify()
                     }
@@ -394,66 +345,4 @@ impl Render for MainView {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-    use gpui::{TestAppContext, point, size};
-
-    #[gpui::test]
-    fn popup_fits_wrapped_notice_and_shrinks_after_dismissal(cx: &mut TestAppContext) {
-        cx.update(gpui_component::theme::init);
-        let (events, _) = async_channel::unbounded();
-        let height = Rc::new(Cell::new(0));
-        let measured = height.clone();
-        let notice = cx.new(|_| None);
-        let snapshot = cx.new(|_| {
-            AppSnapshot::disconnected(
-                ConnectionStatus::CommunicationError,
-                "연결 실패",
-                crate::features::settings::AppSettings {
-                    theme: ThemePreference::Light,
-                    ..Default::default()
-                },
-            )
-        });
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            MainView::new(
-                snapshot,
-                None,
-                notice.clone(),
-                events,
-                Some(Rc::new(move |h, _, _| measured.set(h))),
-                window,
-                cx,
-            )
-        });
-        cx.simulate_resize(size(px(380.), px(260.)));
-        cx.run_until_parked();
-        let initial = cx.debug_bounds("main-body").unwrap().size.height;
-        let mut previous = initial;
-        for message in [
-            "장치 연결 실패".to_owned(),
-            "오디오 장치에 연결할 수 없습니다. 케이블과 전원 상태를 확인해 주세요. ".repeat(3),
-        ] {
-            notice.update(cx, |value, cx| {
-                *value = Some(Notice::Error(message));
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let body = cx.debug_bounds("main-body").unwrap();
-            assert!(body.size.height > previous);
-            assert_eq!(height.get(), f32::from(body.size.height).ceil() as i32);
-            previous = body.size.height;
-        }
-        let alert = cx.debug_bounds("notice").unwrap();
-        assert!(alert.size.height > px(72.));
-        cx.simulate_click(
-            point(alert.right() - px(22.), alert.top() + px(19.)),
-            Default::default(),
-        );
-        cx.run_until_parked();
-        assert!(cx.update(|_, cx| notice.read(cx).is_none()));
-        assert_eq!(height.get(), f32::from(initial).ceil() as i32);
-    }
-}
+mod tests;

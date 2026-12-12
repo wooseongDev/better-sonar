@@ -91,16 +91,17 @@ impl MainView {
             if mini {
                 body = body.child(self.device(Device::Personal, cx))
             } else {
-                let tabs = row().children([(false, "Personal"), (true, "Stream")].map(|(st, label)| {
-                    Button::new(label)
-                        .ghost()
-                        .label(label)
-                        .when(self.stream == st, |b| b.bg(cx.theme().accent))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.stream = st;
-                            cx.notify()
-                        }))
-                }));
+                let tabs = self.tabs(
+                    "mixes",
+                    ["Personal", "Stream"],
+                    176.,
+                    usize::from(self.stream),
+                    |view, index, cx| {
+                        view.stream = index == 1;
+                        cx.notify();
+                    },
+                    cx,
+                );
                 body = body.child(
                     pair()
                         .child(title(if self.stream {
