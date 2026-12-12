@@ -6,7 +6,43 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::features::sonar::AudioDevice;
+use crate::features::sonar::{AudioDevice, Channel};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Layout {
+    pub order: [Channel; 6],
+    pub visible: [bool; 6],
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            order: Channel::ALL,
+            visible: [true, true, true, true, false, false],
+        }
+    }
+}
+
+impl Layout {
+    fn deserialize_or_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value::<Self>(raw)
+            .ok()
+            .filter(|layout| Channel::ALL.iter().all(|channel| layout.order.contains(channel)))
+            .unwrap_or_default())
+    }
+
+    pub fn channels(self) -> impl Iterator<Item = Channel> {
+        self.order.into_iter().filter(move |c| self.visible[*c as usize])
+    }
+    pub fn move_to(&mut self, from: usize, to: usize) {
+        if from < to {
+            self.order[from..=to].rotate_left(1)
+        } else {
+            self.order[to..=from].rotate_right(1)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +64,8 @@ pub(crate) struct AppSettings {
     pub media_keys_enabled: bool,
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default, deserialize_with = "Layout::deserialize_or_default")]
+    pub layout: Layout,
 }
 
 const fn default_media_keys_enabled() -> bool {
@@ -55,6 +93,7 @@ impl Default for AppSettings {
             shortcut: "Ctrl+Alt+F9".into(),
             autostart: false,
             media_keys_enabled: true,
+            layout: Layout::default(),
             theme: ThemePreference::System,
         }
     }
@@ -90,7 +129,7 @@ pub(crate) fn save(path: &Path, settings: &AppSettings) -> Result<()> {
 mod tests {
     use tempfile::tempdir;
 
-    use super::{AppSettings, ThemePreference, load, save};
+    use super::{AppSettings, Layout, ThemePreference, load, save};
 
     #[test]
     fn settings_round_trip_preserves_device_ids_shortcut_and_autostart() {
@@ -102,6 +141,7 @@ mod tests {
             shortcut: "Ctrl+Shift+F10".into(),
             autostart: true,
             media_keys_enabled: false,
+            layout: Layout::default(),
             theme: ThemePreference::Dark,
         };
 
@@ -109,6 +149,39 @@ mod tests {
         save(&path, &expected).unwrap();
 
         assert_eq!(load(&path), expected);
+    }
+
+    #[test]
+    fn duplicate_channels_reset_only_the_layout() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings {
+            shortcut: "Ctrl+Shift+F8".into(),
+            ..Default::default()
+        };
+        settings.layout.order[0] = super::Channel::Game;
+        save(&path, &settings).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.layout, Layout::default());
+        assert_eq!(loaded.shortcut, "Ctrl+Shift+F8");
+    }
+
+    #[test]
+    fn hidden_channels_keep_their_order_after_restart() {
+        use super::Channel::*;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.layout.move_to(5, 0);
+        settings.layout.visible[Master as usize] = false;
+        settings.layout.visible[Mic as usize] = true;
+        save(&path, &settings).unwrap();
+        let mut layout = load(&path).layout;
+        assert_eq!(layout.channels().collect::<Vec<_>>(), [Mic, Game, Chat, Media]);
+        layout.visible[Master as usize] = true;
+        assert_eq!(layout.channels().collect::<Vec<_>>(), [Mic, Master, Game, Chat, Media]);
+        layout.visible.fill(false);
+        assert_eq!(layout.channels().count(), 0);
     }
 
     #[test]
@@ -138,6 +211,7 @@ mod tests {
         .unwrap();
 
         let settings = load(&path);
+        assert_eq!(settings.layout, Layout::default());
         assert!(settings.media_keys_enabled);
         assert_eq!(settings.shortcut, "Ctrl+Shift+F8");
         assert_eq!(settings.theme, ThemePreference::System);

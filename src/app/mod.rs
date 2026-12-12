@@ -1,7 +1,7 @@
 pub(crate) mod shortcuts;
 mod tray;
 
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
@@ -13,8 +13,8 @@ use tray_icon::{TrayIconEvent, menu::MenuEvent};
 
 use crate::{
     features::{
-        settings::{AppSettings, Settings, ThemePreference, apply_theme},
-        sonar::{AppRuntime, AppSnapshot, SonarAction, run_sonar},
+        settings::{AppSettings, Layout, Settings, ThemePreference, apply_theme},
+        sonar::{AppRuntime, AppSnapshot, Change, Channel, Mixer, SonarAction, run_sonar},
         updates::{UpdateEvent, Updates, check_periodically},
     },
     views::MainView,
@@ -28,6 +28,10 @@ use self::{
 
 pub(crate) enum Event {
     Show,
+    Popup(i32, i32),
+    Dismiss,
+    SetLayout(Layout),
+    Adjusted(Result<Mixer, String>),
     Hotkey(GlobalHotKeyEvent),
     Menu(String),
     Sonar(SonarAction),
@@ -47,6 +51,9 @@ pub(crate) struct Desktop {
     notice: Entity<Option<String>>,
     updates: Entity<Updates>,
     window: Option<WindowHandle<Root>>,
+    popup: Option<WindowHandle<Root>>,
+    dismissed: Option<Instant>,
+    adjustments: VecDeque<(Channel, Change)>,
     tray: Tray,
     hotkeys: Hotkeys,
     settings: Settings,
@@ -84,10 +91,22 @@ impl Desktop {
             let _ = send.try_send(Event::Menu(event.id.0));
         }));
         let send = events.clone();
-        TrayIconEvent::set_event_handler(Some(move |event| {
-            if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+        TrayIconEvent::set_event_handler(Some(move |event| match event {
+            TrayIconEvent::Click {
+                button: tray_icon::MouseButton::Left,
+                button_state: tray_icon::MouseButtonState::Down,
+                position,
+                ..
+            } => {
+                let _ = send.try_send(Event::Popup(position.x as i32, position.y as i32));
+            }
+            TrayIconEvent::DoubleClick {
+                button: tray_icon::MouseButton::Left,
+                ..
+            } => {
                 let _ = send.try_send(Event::Show);
             }
+            _ => {}
         }));
 
         let desktop = cx.new(|_| Self {
@@ -99,6 +118,9 @@ impl Desktop {
             notice,
             updates,
             window: None,
+            popup: None,
+            dismissed: None,
+            adjustments: VecDeque::new(),
             tray,
             hotkeys,
             settings,
@@ -116,7 +138,70 @@ impl Desktop {
 
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Show => self.show(cx),
+            Event::Show => {
+                self.dismiss(cx);
+                self.show(cx)
+            }
+            Event::Popup(x, y) => {
+                if self.popup.is_some() {
+                    self.dismiss(cx)
+                } else if !self.dismissed.take().is_some_and(|at| at.elapsed().as_millis() < 180) {
+                    self.open_popup((x, y), cx)
+                }
+            }
+            Event::Dismiss => self.dismiss(cx),
+            Event::SetLayout(layout) => {
+                if let Err(error) = self.settings.set_layout(layout) {
+                    self.notice(error.to_string(), cx);
+                    return;
+                }
+                self.snapshot.update(cx, |s, cx| {
+                    s.settings.layout = layout;
+                    cx.notify()
+                });
+            }
+            Event::Sonar(SonarAction::Adjust(channel, change)) => {
+                if self.snapshot.read(cx).mixer.personal[channel as usize].is_none() {
+                    return;
+                }
+                let pending = &mut self.adjustments;
+                if pending.is_empty() {
+                    let _ = self.actions.send(SonarAction::Adjust(channel, change));
+                }
+                if pending.len() > 1
+                    && matches!(change, Change::Volume(_))
+                    && matches!(pending.back(), Some((last, Change::Volume(_))) if *last == channel)
+                {
+                    pending.pop_back();
+                }
+                pending.push_back((channel, change));
+                self.snapshot.update(cx, |s, cx| {
+                    if let Some(level) = &mut s.mixer.personal[channel as usize] {
+                        change.apply(level)
+                    }
+                    cx.notify()
+                });
+            }
+            Event::Adjusted(result) => {
+                self.adjustments.pop_front();
+                match result {
+                    Ok(mut mixer) => {
+                        self.overlay(&mut mixer);
+                        self.snapshot.update(cx, |s, cx| {
+                            s.mixer = mixer;
+                            cx.notify()
+                        });
+                        if let Some(&(channel, change)) = self.adjustments.front() {
+                            let _ = self.actions.send(SonarAction::Adjust(channel, change));
+                        }
+                    }
+                    Err(error) => {
+                        self.adjustments.clear();
+                        self.notice(error, cx);
+                        let _ = self.actions.send(SonarAction::Refresh);
+                    }
+                }
+            }
             Event::Hotkey(key) => {
                 if self.hotkeys.handle(key, &self.runtime, &self.executor, &self.events) {
                     let _ = self.actions.send(SonarAction::Toggle);
@@ -151,7 +236,8 @@ impl Desktop {
                 }
             }
             Event::Snapshot(mut snapshot) => {
-                snapshot.settings.theme = self.settings.current().theme;
+                snapshot.settings = self.settings.current().clone();
+                self.overlay(&mut snapshot.mixer);
                 if let Err(error) = self.tray.update(&snapshot) {
                     eprintln!("트레이를 갱신할 수 없습니다: {error:#}");
                 }
@@ -172,9 +258,70 @@ impl Desktop {
         }
     }
 
+    fn overlay(&self, mixer: &mut Mixer) {
+        for &(channel, change) in &self.adjustments {
+            if let Some(level) = &mut mixer.personal[channel as usize] {
+                change.apply(level)
+            }
+        }
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popup.take() {
+            self.dismissed = Some(Instant::now());
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn open_popup(&mut self, anchor: (i32, i32), cx: &mut Context<Self>) {
+        let height =
+            MainView::popup_height(self.snapshot.read(cx)) + if self.notice.read(cx).is_some() { 72 } else { 0 };
+        let options = WindowOptions {
+            kind: gpui::WindowKind::PopUp,
+            titlebar: None,
+            is_resizable: false,
+            is_minimizable: false,
+            is_movable: false,
+            show: false,
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(380.), px(height as f32)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let snapshot = self.snapshot.clone();
+        let notice = self.notice.clone();
+        let events = self.events.clone();
+        let preference = self.settings.current().theme;
+        match cx.open_window(options, |window, cx| {
+            window.set_window_title("Better Sonar Mini");
+            apply_theme(preference, window, cx);
+            let view = cx.new(|cx| MainView::new(snapshot, None, notice, events, Some(anchor), window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        }) {
+            Ok(handle) => {
+                self.popup = Some(handle);
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    windows::position_popup(window, cx, anchor, height);
+                });
+                let _ = self.actions.send(SonarAction::Refresh);
+            }
+            Err(e) => self.notice(e.to_string(), cx),
+        }
+    }
+
     fn show(&mut self, cx: &mut App) {
         if let Some(handle) = self.window
-            && handle.update(cx, |_, window, _| windows::show(window)).is_ok()
+            && handle
+                .update(cx, |root, window, cx| {
+                    if let Ok(view) = root.view().clone().downcast::<MainView>() {
+                        view.update(cx, |view, cx| view.show_mixer(window, cx));
+                    }
+                    windows::show(window)
+                })
+                .is_ok()
         {
             return;
         }
@@ -186,7 +333,7 @@ impl Desktop {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(620.), px(760.)),
+                size(px(660.), px(640.)),
                 cx,
             ))),
             window_min_size: Some(size(px(520.), px(630.))),
@@ -199,7 +346,7 @@ impl Desktop {
                 windows::hide(window);
                 false
             });
-            let view = cx.new(|cx| MainView::new(snapshot, updates, notice, events, window, cx));
+            let view = cx.new(|cx| MainView::new(snapshot, Some(updates), notice, events, None, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         }) {
             Ok(handle) => {
@@ -219,6 +366,9 @@ impl Desktop {
             cx.notify();
         });
         if let Some(handle) = self.window {
+            let _ = handle.update(cx, |_, window, cx| apply_theme(preference, window, cx));
+        }
+        if let Some(handle) = self.popup {
             let _ = handle.update(cx, |_, window, cx| apply_theme(preference, window, cx));
         }
         Ok(())

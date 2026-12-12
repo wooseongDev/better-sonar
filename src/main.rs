@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod assets;
 mod features;
 mod views;
 mod windows;
@@ -16,14 +17,12 @@ fn main() -> anyhow::Result<()> {
         events.try_send(app::Event::Show)?;
     }
     let executor = runtime.handle().clone();
-    gpui::Application::new()
-        .with_assets(gpui_component_assets::Assets)
-        .run(move |cx| {
-            gpui_component::init(cx);
-            if let Err(error) = app::Desktop::start(events, receiver, executor, cx) {
-                eprintln!("Better Sonar를 시작할 수 없습니다: {error:#}");
-                cx.quit();
-            }
-        });
+    gpui::Application::new().with_assets(assets::Assets).run(move |cx| {
+        gpui_component::init(cx);
+        if let Err(error) = app::Desktop::start(events, receiver, executor, cx) {
+            eprintln!("Better Sonar를 시작할 수 없습니다: {error:#}");
+            cx.quit();
+        }
+    });
     Ok(())
 }

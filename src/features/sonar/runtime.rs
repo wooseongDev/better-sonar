@@ -55,6 +55,7 @@ impl AppRuntime {
                     "Sonar for Streamers에 연결되었습니다"
                 };
                 AppSnapshot {
+                    mixer: state.mixer,
                     status: ConnectionStatus::Connected,
                     message: message.into(),
                     mode: Some(state.mode),
@@ -74,6 +75,15 @@ impl AppRuntime {
         };
         *self.snapshot.write().await = next.clone();
         next
+    }
+
+    pub async fn adjust(&self, channel: super::Channel, change: super::Change) -> Result<super::Mixer, String> {
+        let _guard = self.operation.lock().await;
+        let result = self.client.adjust(channel, change).await.map_err(|e| e.to_string());
+        if let Ok(mixer) = result {
+            self.snapshot.write().await.mixer = mixer;
+        }
+        result
     }
 
     pub async fn set_output(&self, device_id: &str) -> Result<AppSnapshot, String> {
@@ -121,10 +131,10 @@ impl AppRuntime {
             return Err(current.message);
         }
         let settings = self.settings.read().await.clone();
-        let headset = settings.headset_device_id.ok_or("헤드셋 장치를 먼저 선택하세요")?;
-        let speaker = settings.speaker_device_id.ok_or("스피커 장치를 먼저 선택하세요")?;
+        let headset = settings.headset_device_id.ok_or("빠른 전환에서 출력 1을 선택하세요")?;
+        let speaker = settings.speaker_device_id.ok_or("빠른 전환에서 출력 2를 선택하세요")?;
         if headset == speaker {
-            return Err("헤드셋과 스피커는 서로 다른 장치여야 합니다".into());
+            return Err("빠른 전환에는 서로 다른 장치를 선택하세요".into());
         }
         let target = if current.personal_device_id.as_deref() == Some(headset.as_str()) {
             speaker

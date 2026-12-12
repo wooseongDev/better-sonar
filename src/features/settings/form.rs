@@ -40,6 +40,7 @@ pub(crate) struct SettingsForm {
     snapshot: Entity<AppSnapshot>,
     events: Sender<Event>,
     draft: AppSettings,
+    pub(crate) devices_page: bool,
     shortcut: Entity<InputState>,
     headset: DeviceSelect,
     speaker: DeviceSelect,
@@ -79,6 +80,7 @@ impl SettingsForm {
             snapshot,
             events,
             draft,
+            devices_page: false,
             shortcut,
             headset,
             speaker,
@@ -135,6 +137,7 @@ impl SettingsForm {
     pub(crate) fn draft(&self, cx: &App) -> AppSettings {
         let mut draft = self.draft.clone();
         draft.shortcut = self.shortcut.read(cx).value().trim().to_owned();
+        draft.layout = self.snapshot.read(cx).settings.layout;
         draft.theme = self.snapshot.read(cx).settings.theme;
         draft
     }
@@ -145,53 +148,60 @@ impl Render for SettingsForm {
         let draft = self.draft(cx);
         let changed = draft != self.snapshot.read(cx).settings;
         panel(cx)
-            .child(title("장치 전환 설정"))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
+            .when(self.devices_page, |panel| {
+                panel
+                    .child(title("빠른 전환"))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(hint(cx, "헤드셋".into()))
-                            .child(Select::new(&self.headset)),
+                            .flex()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(hint(cx, "출력 1".into()))
+                                    .child(Select::new(&self.headset)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(hint(cx, "출력 2".into()))
+                                    .child(Select::new(&self.speaker)),
+                            ),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(hint(cx, "스피커".into()))
-                            .child(Select::new(&self.speaker)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(hint(cx, "글로벌 단축키".into()))
-                    .child(div().w(px(208.)).child(Input::new(&self.shortcut))),
-            )
-            .child(
-                Checkbox::new("autostart")
-                    .label("Windows 시작 시 자동 실행")
-                    .checked(draft.autostart)
-                    .on_click(cx.listener(|view, checked, _, cx| {
-                        view.draft.autostart = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Checkbox::new("media")
-                    .label("Fn 미디어 키 액션")
-                    .checked(draft.media_keys_enabled)
-                    .on_click(cx.listener(|view, checked, _, cx| {
-                        view.draft.media_keys_enabled = *checked;
-                        cx.notify();
-                    })),
-            )
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(hint(cx, "글로벌 단축키".into()))
+                            .child(div().w(px(208.)).child(Input::new(&self.shortcut))),
+                    )
+            })
+            .when(!self.devices_page, |panel| {
+                panel
+                    .child(title("일반"))
+                    .child(
+                        Checkbox::new("autostart")
+                            .label("Windows 시작 시 자동 실행")
+                            .checked(draft.autostart)
+                            .on_click(cx.listener(|view, checked, _, cx| {
+                                view.draft.autostart = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("media")
+                            .label("미디어 키로 Personal Master 조절")
+                            .checked(draft.media_keys_enabled)
+                            .on_click(cx.listener(|view, checked, _, cx| {
+                                view.draft.media_keys_enabled = *checked;
+                                cx.notify();
+                            })),
+                    )
+            })
             .child(
                 Button::new("save")
                     .primary()
