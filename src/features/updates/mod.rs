@@ -9,7 +9,10 @@ use gpui::Context;
 use semver::Version;
 use tokio::runtime::Handle;
 
-use crate::{app::Event, windows::InstallerKind};
+use crate::{
+    app::{Event, Notice},
+    windows::InstallerKind,
+};
 
 pub(crate) use panel::update_panel;
 use updater::{Update, Updater};
@@ -57,7 +60,7 @@ impl Updates {
         events: &Sender<Event>,
         executor: &Handle,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
+    ) -> Option<Notice> {
         let notice = match event {
             UpdateEvent::Check { manual } => {
                 if self.checking_update || self.installing {
@@ -79,16 +82,17 @@ impl Updates {
                 match result {
                     Ok(update) => {
                         let notice = match &update {
-                            Some(update) => {
-                                Some(format!("Better Sonar {} 업데이트를 사용할 수 있습니다", update.version))
-                            }
-                            None if manual => Some("최신 버전을 사용하고 있습니다".into()),
+                            Some(update) => Some(Notice::Info(format!(
+                                "Better Sonar {} 업데이트를 사용할 수 있습니다",
+                                update.version
+                            ))),
+                            None if manual => Some(Notice::Info("최신 버전을 사용하고 있습니다".into())),
                             None => None,
                         };
                         self.update = update;
                         notice
                     }
-                    Err(error) if manual => Some(format!("업데이트 확인에 실패했습니다: {error:#}")),
+                    Err(error) if manual => Some(Notice::Error(format!("업데이트 확인에 실패했습니다: {error:#}"))),
                     Err(_) => None,
                 }
             }
@@ -122,7 +126,7 @@ impl Updates {
             }
             UpdateEvent::Finished(Err(error)) => {
                 self.installing = false;
-                Some(format!("업데이트 설치에 실패했습니다: {error:#}"))
+                Some(Notice::Error(format!("업데이트 설치에 실패했습니다: {error:#}")))
             }
         };
         cx.notify();

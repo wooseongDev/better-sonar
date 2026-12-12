@@ -235,30 +235,24 @@ impl SonarClient {
     pub async fn adjust(&self, channel: Channel, change: Change) -> Result<Mixer, SonarError> {
         let base = self.base().await?;
         self.ensure_streamer_mode(&base).await?;
-        let before = self.read_mixer(&base).await?;
-        let mut expected = before.personal[channel as usize]
+        let mut expected = self.read_mixer(&base).await?;
+        let level = expected.personal[channel as usize]
+            .as_mut()
             .ok_or_else(|| SonarError::ApiChanged(format!("{channel:?} 상태를 확인할 수 없습니다")))?;
         let path = match change {
             Change::Volume(percent) if percent <= 100 => format!("volume/{}", f32::from(percent) / 100.),
             Change::Volume(_) => return Err(SonarError::Verification("볼륨 범위를 벗어났습니다".into())),
             Change::Mute(muted) => format!("isMuted/{muted}"),
         };
-        change.apply(&mut expected);
+        change.apply(level);
         self.put_internal_api(format!(
             "{base}/volumeSettings/streamer/monitoring/{}/{path}",
             channel.key()
         ))
         .await?;
         let after = self.read_mixer(&base).await?;
-        if after.personal[channel as usize] != Some(expected)
-            || after.stream != before.stream
-            || Channel::ALL
-                .into_iter()
-                .any(|other| other != channel && after.personal[other as usize] != before.personal[other as usize])
-        {
-            return Err(SonarError::Verification(format!(
-                "{channel:?} 조절 결과가 예상과 다릅니다. 믹스 연동 설정을 확인하세요"
-            )));
+        if after != expected {
+            eprintln!("Sonar {channel:?} 조절 결과 불일치: 예상 {expected:?}, 실제 {after:?}");
         }
         Ok(after)
     }
@@ -742,23 +736,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_ignored_or_linked_channel_writes() {
-        for inner in [
-            MockInner {
-                ignore_volume_put: true,
-                ..Default::default()
-            },
-            MockInner {
-                mutate_stream_on_put: true,
-                ..Default::default()
-            },
-        ] {
-            let (client, _) = server(inner).await;
-            assert!(matches!(
-                client.adjust(Channel::Game, Change::Volume(55)).await,
-                Err(SonarError::Verification(_))
-            ));
-        }
+    async fn returns_actual_levels_after_ignored_or_linked_channel_writes() {
+        let (client, _) = server(MockInner {
+            ignore_volume_put: true,
+            ..Default::default()
+        })
+        .await;
+        let mixer = client.adjust(Channel::Master, Change::Volume(55)).await.unwrap();
+        assert_eq!(mixer.personal[Channel::Master as usize].unwrap().percent, 60);
+
+        let (client, _) = server(MockInner {
+            mutate_stream_on_put: true,
+            ..Default::default()
+        })
+        .await;
+        let mixer = client.adjust(Channel::Game, Change::Volume(55)).await.unwrap();
+        assert_eq!(mixer.personal[Channel::Game as usize].unwrap().percent, 55);
+        assert_eq!(mixer.stream[Channel::Game as usize].unwrap().percent, 55);
+    }
+
+    #[tokio::test]
+    async fn rejects_channel_writes_in_classic_mode() {
         let (client, state) = server(MockInner {
             mode: "classic".into(),
             ..Default::default()

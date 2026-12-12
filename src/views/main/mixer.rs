@@ -1,5 +1,5 @@
+use super::volume_slider::VolumeSlider;
 use super::*;
-use gpui_component::slider::Slider;
 
 impl MainView {
     fn channel(&self, channel: Channel, cx: &Context<Self>) -> Div {
@@ -11,13 +11,14 @@ impl MainView {
         } else {
             mixer.personal[i]
         };
-        let mini = self.anchor.is_some();
+        let mini = self.popup.is_some();
         let mut line = row()
             .h(px(if mini { 52. } else { 56. }))
             .border_b_1()
             .border_color(t.border)
             .child(
                 row()
+                    .flex_shrink_0()
                     .w(px(if mini { 112. } else { 138. }))
                     .child(icon(format!("{channel:?}")).text_color(if channel == Channel::Master {
                         t.slider_bar
@@ -39,35 +40,18 @@ impl MainView {
         let Some(level) = level else {
             return line.child(hint(cx, "확인 불가".into()));
         };
-        let color = if level.muted { t.muted_foreground } else { t.slider_bar };
         let mute = level.muted;
-        let slider = Slider::new(&self.sliders[i])
-            .disabled(self.stream)
-            .bg(color)
-            .text_color(color);
         line = line
+            .child(VolumeSlider {
+                channel,
+                percent: level.percent,
+                muted: mute,
+                read_only: self.stream,
+                events: self.events.clone(),
+            })
             .child(
                 div()
-                    .id(("track", i))
-                    .flex_1()
-                    .min_w_0()
-                    .focusable()
-                    .tab_index(i as isize)
-                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, _| {
-                        if view.stream {
-                            return;
-                        }
-                        let next = match event.keystroke.key.as_str() {
-                            "left" | "down" => level.percent.saturating_sub(1),
-                            "right" | "up" => (level.percent + 1).min(100),
-                            _ => return,
-                        };
-                        view.adjust(channel, Change::Volume(next));
-                    }))
-                    .child(slider),
-            )
-            .child(
-                div()
+                    .flex_shrink_0()
                     .text_right()
                     .text_sm()
                     .w(px(40.))
@@ -90,7 +74,7 @@ impl MainView {
     }
     pub(super) fn mixer(&self, cx: &Context<Self>) -> Div {
         let s = self.snapshot.read(cx);
-        let mini = self.anchor.is_some();
+        let mini = self.popup.is_some();
         let mut body = column().gap_2();
         if s.status != ConnectionStatus::Connected {
             body = body.child(hint(cx, s.message.clone().into())).child(hint(
@@ -107,16 +91,17 @@ impl MainView {
             if mini {
                 body = body.child(self.device(Device::Personal, cx))
             } else {
-                let tabs = row().children([(false, "Personal"), (true, "Stream")].map(|(st, label)| {
-                    Button::new(label)
-                        .ghost()
-                        .label(label)
-                        .when(self.stream == st, |b| b.bg(cx.theme().accent))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.stream = st;
-                            view.sync(window, cx)
-                        }))
-                }));
+                let tabs = self.tabs(
+                    "mixes",
+                    ["Personal", "Stream"],
+                    176.,
+                    usize::from(self.stream),
+                    |view, index, cx| {
+                        view.stream = index == 1;
+                        cx.notify();
+                    },
+                    cx,
+                );
                 body = body.child(
                     pair()
                         .child(title(if self.stream {

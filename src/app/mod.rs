@@ -1,7 +1,7 @@
 pub(crate) mod shortcuts;
 mod tray;
 
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{cell::Cell, collections::VecDeque, rc::Rc, sync::Arc, time::Instant};
 
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
@@ -9,7 +9,7 @@ use global_hotkey::GlobalHotKeyEvent;
 use gpui::{App, AppContext, Bounds, Context, Entity, WindowBounds, WindowHandle, WindowOptions, px, size};
 use gpui_component::Root;
 use tokio::{runtime::Handle, sync::mpsc};
-use tray_icon::{TrayIconEvent, menu::MenuEvent};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::{
     features::{
@@ -17,23 +17,28 @@ use crate::{
         sonar::{AppRuntime, AppSnapshot, Change, Channel, Mixer, SonarAction, run_sonar},
         updates::{UpdateEvent, Updates, check_periodically},
     },
-    views::MainView,
+    views::{MainView, PopupKind},
     windows,
 };
 
-use self::{
-    shortcuts::Hotkeys,
-    tray::{Tray, TrayAction},
-};
+use self::{shortcuts::Hotkeys, tray::Tray};
+
+#[derive(Clone)]
+pub(crate) enum Notice {
+    Error(String),
+    Warning(String),
+    Success(String),
+    Info(String),
+}
 
 pub(crate) enum Event {
     Show,
-    Popup(i32, i32),
-    Dismiss,
+    Popup(PopupKind, (i32, i32)),
+    Dismiss(gpui::WindowId),
     SetLayout(Layout),
     Adjusted(Result<Mixer, String>),
     Hotkey(GlobalHotKeyEvent),
-    Menu(String),
+    Quit,
     Sonar(SonarAction),
     Save(AppSettings),
     SetTheme(ThemePreference),
@@ -48,11 +53,11 @@ pub(crate) struct Desktop {
     runtime: Arc<AppRuntime>,
     executor: Handle,
     snapshot: Entity<AppSnapshot>,
-    notice: Entity<Option<String>>,
+    notice: Entity<Option<Notice>>,
     updates: Entity<Updates>,
     window: Option<WindowHandle<Root>>,
-    popup: Option<WindowHandle<Root>>,
-    dismissed: Option<Instant>,
+    popup: Option<(PopupKind, WindowHandle<Root>)>,
+    dismissed: Option<(PopupKind, Instant)>,
     adjustments: VecDeque<(Channel, Change)>,
     tray: Tray,
     hotkeys: Hotkeys,
@@ -87,21 +92,22 @@ impl Desktop {
             let _ = send.try_send(Event::Hotkey(key));
         }));
         let send = events.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let _ = send.try_send(Event::Menu(event.id.0));
-        }));
-        let send = events.clone();
         TrayIconEvent::set_event_handler(Some(move |event| match event {
             TrayIconEvent::Click {
-                button: tray_icon::MouseButton::Left,
-                button_state: tray_icon::MouseButtonState::Down,
+                button,
+                button_state,
                 position,
                 ..
             } => {
-                let _ = send.try_send(Event::Popup(position.x as i32, position.y as i32));
+                let kind = match (button, button_state) {
+                    (MouseButton::Left, MouseButtonState::Down) => PopupKind::Mixer,
+                    (MouseButton::Right, MouseButtonState::Up) => PopupKind::Menu,
+                    _ => return,
+                };
+                let _ = send.try_send(Event::Popup(kind, (position.x as i32, position.y as i32)));
             }
             TrayIconEvent::DoubleClick {
-                button: tray_icon::MouseButton::Left,
+                button: MouseButton::Left,
                 ..
             } => {
                 let _ = send.try_send(Event::Show);
@@ -142,14 +148,27 @@ impl Desktop {
                 self.dismiss(cx);
                 self.show(cx)
             }
-            Event::Popup(x, y) => {
-                if self.popup.is_some() {
-                    self.dismiss(cx)
-                } else if !self.dismissed.take().is_some_and(|at| at.elapsed().as_millis() < 180) {
-                    self.open_popup((x, y), cx)
+            Event::Popup(kind, anchor) => {
+                if let Some((open, _)) = self.popup {
+                    self.dismiss(cx);
+                    if open == kind {
+                        return;
+                    }
+                } else if self
+                    .dismissed
+                    .take()
+                    .is_some_and(|(last, at)| last == kind && at.elapsed().as_millis() < 180)
+                {
+                    return;
+                }
+                self.open_popup(kind, anchor, cx);
+            }
+            Event::Dismiss(id) => {
+                if self.popup.is_some_and(|(_, handle)| handle.window_id() == id) {
+                    self.dismiss(cx);
                 }
             }
-            Event::Dismiss => self.dismiss(cx),
+            Event::Quit => cx.quit(),
             Event::SetLayout(layout) => {
                 if let Err(error) = self.settings.set_layout(layout) {
                     self.notice(error.to_string(), cx);
@@ -207,14 +226,6 @@ impl Desktop {
                     let _ = self.actions.send(SonarAction::Toggle);
                 }
             }
-            Event::Menu(id) => match tray::menu_action(&id) {
-                Some(TrayAction::Show) => self.show(cx),
-                Some(TrayAction::Quit) => cx.quit(),
-                Some(TrayAction::Sonar(action)) => {
-                    let _ = self.actions.send(action);
-                }
-                None => {}
-            },
             Event::Sonar(action) => {
                 let _ = self.actions.send(action);
             }
@@ -224,11 +235,13 @@ impl Desktop {
                         let _ = self
                             .actions
                             .send(SonarAction::Settings(self.settings.current().clone()));
-                        warning.unwrap_or_else(|| "설정을 저장했습니다".into())
+                        warning
+                            .map(Notice::Warning)
+                            .unwrap_or_else(|| Notice::Success("설정을 저장했습니다".into()))
                     }
-                    Err(error) => format!("설정을 저장하지 못했습니다: {error:#}"),
+                    Err(error) => Notice::Error(format!("설정을 저장하지 못했습니다: {error:#}")),
                 };
-                self.notice(message, cx);
+                self.set_notice(message, cx);
             }
             Event::SetTheme(preference) => {
                 if let Err(error) = self.set_theme(preference, cx) {
@@ -267,15 +280,14 @@ impl Desktop {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.popup.take() {
-            self.dismissed = Some(Instant::now());
+        if let Some((kind, handle)) = self.popup.take() {
+            self.dismissed = Some((kind, Instant::now()));
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
-    fn open_popup(&mut self, anchor: (i32, i32), cx: &mut Context<Self>) {
-        let height =
-            MainView::popup_height(self.snapshot.read(cx)) + if self.notice.read(cx).is_some() { 72 } else { 0 };
+    fn open_popup(&mut self, kind: PopupKind, anchor: (i32, i32), cx: &mut Context<Self>) {
+        let width = px(windows::POPUP_WIDTH as f32);
         let options = WindowOptions {
             kind: gpui::WindowKind::PopUp,
             titlebar: None,
@@ -283,11 +295,7 @@ impl Desktop {
             is_minimizable: false,
             is_movable: false,
             show: false,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(380.), px(height as f32)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(width, width), cx))),
             ..Default::default()
         };
         let snapshot = self.snapshot.clone();
@@ -295,17 +303,27 @@ impl Desktop {
         let events = self.events.clone();
         let preference = self.settings.current().theme;
         match cx.open_window(options, |window, cx| {
-            window.set_window_title("Better Sonar Mini");
+            window.set_window_title(match kind {
+                PopupKind::Mixer => "Better Sonar Mini",
+                PopupKind::Menu => "Better Sonar Menu",
+            });
             apply_theme(preference, window, cx);
-            let view = cx.new(|cx| MainView::new(snapshot, None, notice, events, Some(anchor), window, cx));
+            let last_size = Cell::new(None);
+            let resize = Rc::new(move |height, window: &gpui::Window, cx: &App| {
+                let size = (height, window.scale_factor());
+                let previous = last_size.replace(Some(size));
+                if previous.is_none() {
+                    window.activate_window();
+                }
+                if previous != Some(size) {
+                    windows::position_popup(window, cx, anchor, height);
+                }
+            });
+            let view = cx.new(|cx| MainView::new(snapshot, None, notice, events, Some((kind, resize)), window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         }) {
             Ok(handle) => {
-                self.popup = Some(handle);
-                let _ = handle.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    windows::position_popup(window, cx, anchor, height);
-                });
+                self.popup = Some((kind, handle));
                 let _ = self.actions.send(SonarAction::Refresh);
             }
             Err(e) => self.notice(e.to_string(), cx),
@@ -317,7 +335,7 @@ impl Desktop {
             && handle
                 .update(cx, |root, window, cx| {
                     if let Ok(view) = root.view().clone().downcast::<MainView>() {
-                        view.update(cx, |view, cx| view.show_mixer(window, cx));
+                        view.update(cx, MainView::show_mixer);
                     }
                     windows::show(window)
                 })
@@ -368,18 +386,20 @@ impl Desktop {
         if let Some(handle) = self.window {
             let _ = handle.update(cx, |_, window, cx| apply_theme(preference, window, cx));
         }
-        if let Some(handle) = self.popup {
+        if let Some((_, handle)) = self.popup {
             let _ = handle.update(cx, |_, window, cx| apply_theme(preference, window, cx));
         }
         Ok(())
     }
 
     fn notice(&self, message: String, cx: &mut App) {
-        eprintln!("{message}");
-        self.set_notice(message, cx);
+        self.set_notice(Notice::Error(message), cx);
     }
 
-    fn set_notice(&self, message: String, cx: &mut App) {
+    fn set_notice(&self, message: Notice, cx: &mut App) {
+        if let Notice::Error(error) | Notice::Warning(error) = &message {
+            eprintln!("{error}");
+        }
         self.notice.update(cx, |notice, cx| {
             *notice = Some(message);
             cx.notify();
