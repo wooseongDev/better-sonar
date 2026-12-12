@@ -11,7 +11,7 @@ impl MainView {
         } else {
             mixer.personal[i]
         };
-        let mini = self.anchor.is_some();
+        let mini = self.popup.is_some();
         let mut line = row()
             .h(px(if mini { 52. } else { 56. }))
             .border_b_1()
@@ -74,7 +74,7 @@ impl MainView {
     }
     pub(super) fn mixer(&self, cx: &Context<Self>) -> Div {
         let s = self.snapshot.read(cx);
-        let mini = self.anchor.is_some();
+        let mini = self.popup.is_some();
         let mut body = column().gap_2();
         if s.status != ConnectionStatus::Connected {
             body = body.child(hint(cx, s.message.clone().into())).child(hint(

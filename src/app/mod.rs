@@ -1,7 +1,7 @@
 pub(crate) mod shortcuts;
 mod tray;
 
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{cell::Cell, collections::VecDeque, rc::Rc, sync::Arc, time::Instant};
 
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
@@ -26,6 +26,14 @@ use self::{
     tray::{Tray, TrayAction},
 };
 
+#[derive(Clone)]
+pub(crate) enum Notice {
+    Error(String),
+    Warning(String),
+    Success(String),
+    Info(String),
+}
+
 pub(crate) enum Event {
     Show,
     Popup(i32, i32),
@@ -48,7 +56,7 @@ pub(crate) struct Desktop {
     runtime: Arc<AppRuntime>,
     executor: Handle,
     snapshot: Entity<AppSnapshot>,
-    notice: Entity<Option<String>>,
+    notice: Entity<Option<Notice>>,
     updates: Entity<Updates>,
     window: Option<WindowHandle<Root>>,
     popup: Option<WindowHandle<Root>>,
@@ -224,11 +232,13 @@ impl Desktop {
                         let _ = self
                             .actions
                             .send(SonarAction::Settings(self.settings.current().clone()));
-                        warning.unwrap_or_else(|| "설정을 저장했습니다".into())
+                        warning
+                            .map(Notice::Warning)
+                            .unwrap_or_else(|| Notice::Success("설정을 저장했습니다".into()))
                     }
-                    Err(error) => format!("설정을 저장하지 못했습니다: {error:#}"),
+                    Err(error) => Notice::Error(format!("설정을 저장하지 못했습니다: {error:#}")),
                 };
-                self.notice(message, cx);
+                self.set_notice(message, cx);
             }
             Event::SetTheme(preference) => {
                 if let Err(error) = self.set_theme(preference, cx) {
@@ -274,8 +284,7 @@ impl Desktop {
     }
 
     fn open_popup(&mut self, anchor: (i32, i32), cx: &mut Context<Self>) {
-        let height =
-            MainView::popup_height(self.snapshot.read(cx)) + if self.notice.read(cx).is_some() { 72 } else { 0 };
+        let width = px(windows::POPUP_WIDTH as f32);
         let options = WindowOptions {
             kind: gpui::WindowKind::PopUp,
             titlebar: None,
@@ -283,11 +292,7 @@ impl Desktop {
             is_minimizable: false,
             is_movable: false,
             show: false,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(380.), px(height as f32)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(width, width), cx))),
             ..Default::default()
         };
         let snapshot = self.snapshot.clone();
@@ -297,15 +302,22 @@ impl Desktop {
         match cx.open_window(options, |window, cx| {
             window.set_window_title("Better Sonar Mini");
             apply_theme(preference, window, cx);
-            let view = cx.new(|cx| MainView::new(snapshot, None, notice, events, Some(anchor), window, cx));
+            let last_size = Cell::new(None);
+            let resize = Rc::new(move |height, window: &gpui::Window, cx: &App| {
+                let size = (height, window.scale_factor());
+                let previous = last_size.replace(Some(size));
+                if previous.is_none() {
+                    window.activate_window();
+                }
+                if previous != Some(size) {
+                    windows::position_popup(window, cx, anchor, height);
+                }
+            });
+            let view = cx.new(|cx| MainView::new(snapshot, None, notice, events, Some(resize), window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         }) {
             Ok(handle) => {
                 self.popup = Some(handle);
-                let _ = handle.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    windows::position_popup(window, cx, anchor, height);
-                });
                 let _ = self.actions.send(SonarAction::Refresh);
             }
             Err(e) => self.notice(e.to_string(), cx),
@@ -375,11 +387,13 @@ impl Desktop {
     }
 
     fn notice(&self, message: String, cx: &mut App) {
-        eprintln!("{message}");
-        self.set_notice(message, cx);
+        self.set_notice(Notice::Error(message), cx);
     }
 
-    fn set_notice(&self, message: String, cx: &mut App) {
+    fn set_notice(&self, message: Notice, cx: &mut App) {
+        if let Notice::Error(error) | Notice::Warning(error) = &message {
+            eprintln!("{error}");
+        }
         self.notice.update(cx, |notice, cx| {
             *notice = Some(message);
             cx.notify();

@@ -159,13 +159,15 @@ pub fn installer_kind(exe: &Path) -> Option<InstallerKind> {
     }
 }
 
+pub const POPUP_WIDTH: i32 = 380;
+
 pub fn position_popup(window: &Window, cx: &gpui::App, anchor: (i32, i32), height: i32) {
     use windows::Win32::{
-        Foundation::POINT,
+        Foundation::{POINT, RECT},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos},
+            WindowsAndMessaging::{GetClientRect, GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos},
         },
     };
     let Some(hwnd) = hwnd(window) else { return };
@@ -185,8 +187,15 @@ pub fn position_popup(window: &Window, cx: &gpui::App, anchor: (i32, i32), heigh
         let scale = |n: i32| (n * dpi as i32 + 48) / 96;
         let area = info.rcWork;
         let gap = scale(10);
-        let w = scale(380).min(area.right - area.left - 2 * gap);
-        let h = scale(height).min(area.bottom - area.top - 2 * gap);
+        let w = scale(POPUP_WIDTH).min(area.right - area.left - 2 * gap);
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        let frame = if GetWindowRect(hwnd, &mut outer).is_ok() && GetClientRect(hwnd, &mut client).is_ok() {
+            outer.bottom - outer.top - (client.bottom - client.top)
+        } else {
+            0
+        };
+        let h = (scale(height) + frame).min(area.bottom - area.top - 2 * gap);
         let left = (x - w / 2).clamp(area.left + gap, area.right - gap - w);
         let top = if y < (area.top + area.bottom) / 2 {
             y + gap

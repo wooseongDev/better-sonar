@@ -2,9 +2,11 @@ mod editor;
 mod mixer;
 mod volume_slider;
 
+use std::rc::Rc;
+
 use super::{hint, title};
 use crate::{
-    app::Event,
+    app::{Event, Notice},
     features::{
         settings::{Layout, SettingsForm, ThemePreference, appearance_panel, apply_theme},
         sonar::{AppSnapshot, Change, Channel, ConnectionStatus, SonarAction},
@@ -18,6 +20,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+    alert::Alert,
     button::{Button, ButtonVariants},
 };
 
@@ -50,14 +53,15 @@ impl Device {
     }
 }
 
+type PopupResize = Rc<dyn Fn(i32, &Window, &App)>;
+
 pub(crate) struct MainView {
     snapshot: Entity<AppSnapshot>,
     settings: Option<Entity<SettingsForm>>,
     updates: Option<Entity<Updates>>,
-    notice: Entity<Option<String>>,
+    notice: Entity<Option<Notice>>,
     events: Sender<Event>,
-    anchor: Option<(i32, i32)>,
-    height: i32,
+    popup: Option<PopupResize>,
     focus: FocusHandle,
     page: Page,
     stream: bool,
@@ -81,16 +85,16 @@ impl MainView {
     pub(crate) fn new(
         snapshot: Entity<AppSnapshot>,
         updates: Option<Entity<Updates>>,
-        notice: Entity<Option<String>>,
+        notice: Entity<Option<Notice>>,
         events: Sender<Event>,
-        anchor: Option<(i32, i32)>,
+        popup: Option<PopupResize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = updates
             .as_ref()
             .map(|_| cx.new(|cx| SettingsForm::new(snapshot.clone(), events.clone(), window, cx)));
-        if anchor.is_some() {
+        if popup.is_some() {
             let close = events.clone();
             window.on_window_should_close(cx, move |_, _| {
                 let _ = close.try_send(Event::Dismiss);
@@ -108,7 +112,7 @@ impl MainView {
                 }
             }),
             cx.observe_window_activation(window, |view, window, cx| {
-                if !window.is_window_active() && view.anchor.is_some() {
+                if !window.is_window_active() && view.popup.is_some() {
                     let _ = view.events.try_send(Event::Dismiss);
                 }
                 if !window.is_window_active() && view.stream {
@@ -126,8 +130,7 @@ impl MainView {
             updates,
             notice,
             events,
-            anchor,
-            height: 0,
+            popup,
             focus,
             page: Page::Mixer,
             stream: false,
@@ -145,14 +148,6 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn popup_height(s: &AppSnapshot) -> i32 {
-        if s.status == ConnectionStatus::Connected {
-            180 + 52 * s.settings.layout.channels().count().max(1) as i32
-        } else {
-            217
-        }
-    }
-
     fn adjust(&self, channel: Channel, change: Change) {
         let _ = self.events.try_send(Event::Sonar(SonarAction::Adjust(channel, change)));
     }
@@ -164,13 +159,13 @@ impl MainView {
             .child(
                 row()
                     .child(icon("ghost"))
-                    .child(div().font_semibold().child(if self.anchor.is_some() {
+                    .child(div().font_semibold().child(if self.popup.is_some() {
                         "Personal"
                     } else {
                         "Better Sonar"
                     })),
             );
-        if self.anchor.is_some() {
+        if self.popup.is_some() {
             return bar.child(self.status(cx));
         }
         let mut tabs = row();
@@ -217,7 +212,7 @@ impl MainView {
         let s = self.snapshot.read(cx);
         let (_, name) = target.current(s);
         let mut container = column().flex_1().gap_1();
-        if self.anchor.is_none() {
+        if self.popup.is_none() {
             container = container.child(hint(cx, target.label().into()))
         }
         container.child(
@@ -303,46 +298,37 @@ impl MainView {
     }
 }
 impl Render for MainView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.snapshot.read(cx);
-        let mini = self.anchor.is_some();
-        let notice = self.notice.read(cx).clone();
-        if let Some(anchor) = self.anchor {
-            let height = if self.layout.is_some() {
-                440
-            } else if self.picker.is_some() {
-                360
-            } else {
-                Self::popup_height(s)
-            } + if notice.is_some() { 72 } else { 0 };
-            if height != self.height {
-                self.height = height;
-                windows::position_popup(window, cx, anchor, height);
-            }
-        }
-        let mut body = column().gap_3().p_4().text_sm().text_color(cx.theme().foreground);
+        let mini = self.popup.is_some();
+        let mut body = column()
+            .debug_selector(|| "main-body".into())
+            .gap_3()
+            .p_4()
+            .text_sm()
+            .text_color(cx.theme().foreground);
         if !mini || (self.layout.is_none() && self.picker.is_none()) {
             body = body.child(self.header(cx))
         }
-        if let Some(message) = notice {
+        if let Some(notice) = self.notice.read(cx).clone() {
+            let alert = match notice {
+                Notice::Error(message) => Alert::error("notice", message),
+                Notice::Warning(message) => Alert::warning("notice", message),
+                Notice::Success(message) => Alert::success("notice", message),
+                Notice::Info(message) => Alert::info("notice", message),
+            };
+            let notice = self.notice.clone();
             body = body.child(
-                pair()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().group_box)
-                    .child(div().flex_1().child(message))
-                    .child(
-                        Button::new("close-notice")
-                            .ghost()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.notice.update(cx, |value, cx| {
-                                    *value = None;
-                                    cx.notify()
-                                })
-                            })),
-                    ),
-            )
+                div()
+                    .debug_selector(|| "notice".into())
+                    .w_full()
+                    .child(alert.small().on_close(move |_, _, cx| {
+                        notice.update(cx, |value, cx| {
+                            *value = None;
+                            cx.notify();
+                        });
+                    })),
+            );
         }
         if let Some(layout) = self.layout {
             body = body.child(self.editor(layout, cx))
@@ -381,6 +367,12 @@ impl Render for MainView {
             body = body.child(self.mixer(cx))
         }
         div()
+            .when_some(self.popup.clone(), |root, resize| {
+                root.on_children_prepainted(move |children, window, cx| {
+                    let height = f32::from(children[0].size.height).ceil() as i32;
+                    resize(height, window, cx);
+                })
+            })
             .id("main")
             .track_focus(&self.focus)
             .size_full()
@@ -388,7 +380,7 @@ impl Render for MainView {
             .bg(cx.theme().background)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if view.anchor.is_some() {
+                    if view.popup.is_some() {
                         let _ = view.events.try_send(Event::Dismiss);
                     } else {
                         view.picker = None;
@@ -398,5 +390,70 @@ impl Render for MainView {
                 }
             }))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use gpui::{TestAppContext, point, size};
+
+    #[gpui::test]
+    fn popup_fits_wrapped_notice_and_shrinks_after_dismissal(cx: &mut TestAppContext) {
+        cx.update(gpui_component::theme::init);
+        let (events, _) = async_channel::unbounded();
+        let height = Rc::new(Cell::new(0));
+        let measured = height.clone();
+        let notice = cx.new(|_| None);
+        let snapshot = cx.new(|_| {
+            AppSnapshot::disconnected(
+                ConnectionStatus::CommunicationError,
+                "연결 실패",
+                crate::features::settings::AppSettings {
+                    theme: ThemePreference::Light,
+                    ..Default::default()
+                },
+            )
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            MainView::new(
+                snapshot,
+                None,
+                notice.clone(),
+                events,
+                Some(Rc::new(move |h, _, _| measured.set(h))),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(380.), px(260.)));
+        cx.run_until_parked();
+        let initial = cx.debug_bounds("main-body").unwrap().size.height;
+        let mut previous = initial;
+        for message in [
+            "장치 연결 실패".to_owned(),
+            "오디오 장치에 연결할 수 없습니다. 케이블과 전원 상태를 확인해 주세요. ".repeat(3),
+        ] {
+            notice.update(cx, |value, cx| {
+                *value = Some(Notice::Error(message));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let body = cx.debug_bounds("main-body").unwrap();
+            assert!(body.size.height > previous);
+            assert_eq!(height.get(), f32::from(body.size.height).ceil() as i32);
+            previous = body.size.height;
+        }
+        let alert = cx.debug_bounds("notice").unwrap();
+        assert!(alert.size.height > px(72.));
+        cx.simulate_click(
+            point(alert.right() - px(22.), alert.top() + px(19.)),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| notice.read(cx).is_none()));
+        assert_eq!(height.get(), f32::from(initial).ceil() as i32);
     }
 }

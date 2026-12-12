@@ -59,7 +59,7 @@ pub(crate) struct AppSnapshot {
 }
 
 impl AppSnapshot {
-    fn disconnected(status: ConnectionStatus, message: impl Into<String>, settings: AppSettings) -> Self {
+    pub(crate) fn disconnected(status: ConnectionStatus, message: impl Into<String>, settings: AppSettings) -> Self {
         Self {
             mixer: Mixer::default(),
             status,
