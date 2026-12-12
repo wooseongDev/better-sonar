@@ -26,7 +26,7 @@ fn popup_fits_wrapped_notice_and_shrinks_after_dismissal(cx: &mut TestAppContext
             None,
             notice.clone(),
             events,
-            Some(Rc::new(move |h, _, _| measured.set(h))),
+            Some((PopupKind::Mixer, Rc::new(move |h, _, _| measured.set(h)))),
             window,
             cx,
         )
@@ -175,7 +175,7 @@ fn mini_device_menu_closes_before_the_popup(cx: &mut TestAppContext) {
             None,
             notice,
             events,
-            Some(Rc::new(|_, _, _| {})),
+            Some((PopupKind::Mixer, Rc::new(|_, _, _| {}))),
             w,
             cx,
         )
@@ -201,5 +201,70 @@ fn mini_device_menu_closes_before_the_popup(cx: &mut TestAppContext) {
     assert!(matches!(rx.try_recv(), Ok(Event::Sonar(SonarAction::Personal(id))) if id == "b"));
     assert_eq!(cx.debug_bounds("main-body").unwrap().size.height, initial);
     cx.simulate_keystrokes("escape");
-    assert!(matches!(rx.try_recv(), Ok(Event::Dismiss)));
+    assert!(matches!(rx.try_recv(), Ok(Event::Dismiss(_))));
+}
+
+#[gpui::test]
+fn tray_menu_keeps_device_selection_during_refresh_and_dispatches_actions(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let snapshot = connected(cx);
+    let (events, rx) = async_channel::unbounded();
+    let notice = cx.new(|_| None);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        MainView::new(
+            snapshot.clone(),
+            None,
+            notice,
+            events,
+            Some((PopupKind::Menu, Rc::new(|_, _, _| {}))),
+            w,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(364.), px(460.)));
+    cx.run_until_parked();
+    let toggle = cx.debug_bounds("quick-switch").unwrap();
+    cx.simulate_click(toggle.center(), Default::default());
+    assert!(rx.is_empty());
+    snapshot.update(cx, |s, cx| {
+        s.settings.headset_device_id = Some("a".into());
+        s.settings.speaker_device_id = Some("b".into());
+        s.devices[2].name = "NVIDIA High Definition Audio ".repeat(4);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let toggle = cx.debug_bounds("quick-switch").unwrap();
+    let target = cx.debug_bounds("switch-target").unwrap();
+    assert!(target.size.width > px(0.) && target.right() < toggle.left());
+    assert!(toggle.right() <= px(364.));
+    cx.simulate_click(toggle.center(), Default::default());
+    assert!(matches!(rx.try_recv(), Ok(Event::Sonar(SonarAction::Toggle))));
+    assert!(matches!(rx.try_recv(), Ok(Event::Dismiss(_))));
+    let output = cx.debug_bounds("Personal 출력").unwrap();
+    let stream = cx.debug_bounds("Stream 출력").unwrap();
+    let mic = cx.debug_bounds("마이크 입력").unwrap();
+    assert!(output.bottom() < stream.top() && stream.bottom() < mic.top());
+    cx.simulate_click(stream.center(), Default::default());
+    cx.simulate_keystrokes("up");
+    snapshot.update(cx, |s, cx| {
+        s.last_updated_at += 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(rx.try_recv(), Ok(Event::Sonar(SonarAction::Stream(id))) if id == "a"));
+    assert!(matches!(rx.try_recv(), Ok(Event::Dismiss(_))));
+    snapshot.update(cx, |s, cx| {
+        s.status = ConnectionStatus::CommunicationError;
+        s.message = "연결 실패".into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let open = cx.debug_bounds("open").unwrap();
+    let quit = cx.debug_bounds("quit").unwrap();
+    cx.simulate_click(open.center(), Default::default());
+    assert!(matches!(rx.try_recv(), Ok(Event::Show)));
+    cx.simulate_click(quit.center(), Default::default());
+    assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
+    assert!(rx.is_empty());
 }

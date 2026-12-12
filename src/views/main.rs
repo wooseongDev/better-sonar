@@ -1,6 +1,7 @@
 mod devices;
 mod editor;
 mod mixer;
+mod tray_menu;
 mod volume_slider;
 
 use std::rc::Rc;
@@ -34,6 +35,12 @@ enum Page {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Mixer,
+    Menu,
+}
+
 type PopupResize = Rc<dyn Fn(i32, &Window, &App)>;
 
 pub(crate) struct MainView {
@@ -42,7 +49,7 @@ pub(crate) struct MainView {
     updates: Option<Entity<Updates>>,
     notice: Entity<Option<Notice>>,
     events: Sender<Event>,
-    popup: Option<PopupResize>,
+    popup: Option<(PopupKind, PopupResize)>,
     focus: FocusHandle,
     page: Page,
     stream: bool,
@@ -68,7 +75,7 @@ impl MainView {
         updates: Option<Entity<Updates>>,
         notice: Entity<Option<Notice>>,
         events: Sender<Event>,
-        popup: Option<PopupResize>,
+        popup: Option<(PopupKind, PopupResize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -77,8 +84,8 @@ impl MainView {
             .map(|_| cx.new(|cx| SettingsForm::new(snapshot.clone(), events.clone(), window, cx)));
         if popup.is_some() {
             let close = events.clone();
-            window.on_window_should_close(cx, move |_, _| {
-                let _ = close.try_send(Event::Dismiss);
+            window.on_window_should_close(cx, move |window, _| {
+                let _ = close.try_send(Event::Dismiss(window.window_handle().window_id()));
                 false
             });
         }
@@ -99,7 +106,7 @@ impl MainView {
             }),
             cx.observe_window_activation(window, |view, window, cx| {
                 if !window.is_window_active() && view.popup.is_some() {
-                    let _ = view.events.try_send(Event::Dismiss);
+                    let _ = view.events.try_send(Event::Dismiss(window.window_handle().window_id()));
                 }
                 if !window.is_window_active() && view.stream {
                     view.stream = false;
@@ -112,9 +119,11 @@ impl MainView {
         }
         let devices = Device::ALL.map(|target| {
             let device = DeviceSelect::new(target, &snapshot, window, cx);
-            subscriptions.push(cx.subscribe(&device.state, move |view, _, event, cx| {
-                devices::confirm(view, target, event, cx);
-            }));
+            subscriptions.push(
+                cx.subscribe_in(&device.state, window, move |view, _, event, window, cx| {
+                    devices::confirm(view, target, event, window, cx);
+                }),
+            );
             if popup.is_some() && target == Device::Personal {
                 subscriptions.push(cx.observe(&device.state, |_, _, cx| cx.notify()));
             }
@@ -136,6 +145,10 @@ impl MainView {
         }
     }
 
+    fn is_tray_menu(&self) -> bool {
+        matches!(self.popup, Some((PopupKind::Menu, _)))
+    }
+
     pub(crate) fn show_mixer(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Mixer;
         self.layout = None;
@@ -147,19 +160,15 @@ impl MainView {
         let _ = self.events.try_send(Event::Sonar(SonarAction::Adjust(channel, change)));
     }
     fn header(&self, cx: &Context<Self>) -> Div {
-        let bar = pair()
-            .pb_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                row()
-                    .child(icon("ghost"))
-                    .child(div().font_semibold().child(if self.popup.is_some() {
-                        "Personal"
-                    } else {
-                        "Better Sonar"
-                    })),
-            );
+        let bar = pair().pb_3().border_b_1().border_color(cx.theme().border).child(
+            row().child(icon("ghost")).child(div().font_semibold().child(
+                if self.popup.is_some() && !self.is_tray_menu() {
+                    "Personal"
+                } else {
+                    "Better Sonar"
+                },
+            )),
+        );
         if self.popup.is_some() {
             return bar.child(self.status(cx));
         }
@@ -283,7 +292,9 @@ impl Render for MainView {
                     })),
             );
         }
-        if let Some(layout) = self.layout {
+        if self.is_tray_menu() {
+            body = body.child(self.tray_menu(cx))
+        } else if let Some(layout) = self.layout {
             body = body.child(self.editor(layout, cx))
         } else if let (Some(settings), Some(updates)) = (&self.settings, &self.updates) {
             body = match self.page {
@@ -315,11 +326,11 @@ impl Render for MainView {
         } else {
             body = body.child(self.mixer(cx))
         }
-        if mini && self.layout.is_none() && s.status == ConnectionStatus::Connected {
+        if mini && !self.is_tray_menu() && self.layout.is_none() && s.status == ConnectionStatus::Connected {
             body = body.min_h(self.devices[Device::Personal as usize].menu_height(cx));
         }
         div()
-            .when_some(self.popup.clone(), |root, resize| {
+            .when_some(self.popup.clone(), |root, (_, resize)| {
                 root.on_children_prepainted(move |children, window, cx| {
                     let height = f32::from(children[0].size.height).ceil() as i32;
                     resize(height, window, cx);
@@ -330,10 +341,10 @@ impl Render for MainView {
             .size_full()
             .overflow_y_scroll()
             .bg(cx.theme().background)
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if view.popup.is_some() {
-                        let _ = view.events.try_send(Event::Dismiss);
+                        let _ = view.events.try_send(Event::Dismiss(window.window_handle().window_id()));
                     } else {
                         view.layout = None;
                         cx.notify()

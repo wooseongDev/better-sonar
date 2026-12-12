@@ -120,6 +120,7 @@ pub(super) fn confirm(
     view: &mut MainView,
     target: Device,
     event: &SelectEvent<Vec<AudioDevice>>,
+    window: &Window,
     cx: &mut Context<MainView>,
 ) {
     let SelectEvent::Confirm(Some(id)) = event else { return };
@@ -131,6 +132,9 @@ pub(super) fn confirm(
             Device::Mic => SonarAction::Mic(id.clone()),
         };
         let _ = view.events.try_send(Event::Sonar(action));
+    }
+    if view.is_tray_menu() {
+        let _ = view.events.try_send(Event::Dismiss(window.window_handle().window_id()));
     }
     cx.notify();
 }
@@ -147,7 +151,9 @@ impl MainView {
         column()
             .flex_1()
             .gap_1()
-            .when(self.popup.is_none(), |d| d.child(hint(cx, target.label().into())))
+            .when(self.popup.is_none() || self.is_tray_menu(), |d| {
+                d.child(hint(cx, target.label().into()))
+            })
             .child(
                 div()
                     .relative()

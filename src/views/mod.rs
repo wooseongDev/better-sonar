@@ -3,7 +3,7 @@ mod main;
 use gpui::{App, Div, SharedString, div, prelude::*, px};
 use gpui_component::{ActiveTheme, StyledExt};
 
-pub(crate) use main::MainView;
+pub(crate) use main::{MainView, PopupKind};
 
 pub(crate) fn panel(cx: &App) -> Div {
     let theme = cx.theme();

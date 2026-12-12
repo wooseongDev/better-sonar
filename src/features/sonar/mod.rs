@@ -59,6 +59,27 @@ pub(crate) struct AppSnapshot {
 }
 
 impl AppSnapshot {
+    pub(crate) fn toggle_target(&self) -> Result<&str, &'static str> {
+        let first = self
+            .settings
+            .headset_device_id
+            .as_deref()
+            .ok_or("빠른 전환에서 출력 1을 선택하세요")?;
+        let second = self
+            .settings
+            .speaker_device_id
+            .as_deref()
+            .ok_or("빠른 전환에서 출력 2를 선택하세요")?;
+        if first == second {
+            return Err("빠른 전환에는 서로 다른 장치를 선택하세요");
+        }
+        Ok(if self.personal_device_id.as_deref() == Some(first) {
+            second
+        } else {
+            first
+        })
+    }
+
     pub(crate) fn disconnected(status: ConnectionStatus, message: impl Into<String>, settings: AppSettings) -> Self {
         Self {
             mixer: Mixer::default(),

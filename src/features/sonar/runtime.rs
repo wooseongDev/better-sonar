@@ -130,18 +130,7 @@ impl AppRuntime {
         if current.status != ConnectionStatus::Connected {
             return Err(current.message);
         }
-        let settings = self.settings.read().await.clone();
-        let headset = settings.headset_device_id.ok_or("빠른 전환에서 출력 1을 선택하세요")?;
-        let speaker = settings.speaker_device_id.ok_or("빠른 전환에서 출력 2를 선택하세요")?;
-        if headset == speaker {
-            return Err("빠른 전환에는 서로 다른 장치를 선택하세요".into());
-        }
-        let target = if current.personal_device_id.as_deref() == Some(headset.as_str()) {
-            speaker
-        } else {
-            headset
-        };
-        self.set_output(&target).await
+        self.set_output(current.toggle_target()?).await
     }
 
     pub async fn apply_settings(&self, value: AppSettings) -> AppSnapshot {
