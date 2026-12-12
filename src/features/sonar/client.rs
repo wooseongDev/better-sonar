@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use super::{AudioDevice, discovery::discover_sonar};
+use super::{AudioDevice, Change, Channel, Mixer, discovery::discover_sonar};
 
 #[cfg(any(windows, test))]
 const MASTER_VOLUME_STEP: f32 = 0.05;
@@ -36,7 +36,7 @@ pub enum SonarError {
     ApiChanged(String),
     #[error("Sonar와 통신할 수 없습니다: {0}")]
     Transport(#[from] reqwest::Error),
-    #[error("출력 전환 검증에 실패했습니다: {0}")]
+    #[error("Sonar 변경 검증에 실패했습니다: {0}")]
     Verification(String),
 }
 
@@ -89,6 +89,7 @@ struct RawStreamerVolumeSettings {
 
 #[derive(Clone, Debug)]
 pub struct SonarState {
+    pub mixer: Mixer,
     pub mode: String,
     pub devices: Vec<AudioDevice>,
     pub input_devices: Vec<AudioDevice>,
@@ -204,7 +205,6 @@ impl SonarClient {
         }
     }
 
-    #[cfg(test)]
     async fn put_internal_api(&self, url: String) -> Result<(), SonarError> {
         let response = self.http.put(&url).send().await?;
         if response.status().is_success() {
@@ -212,7 +212,7 @@ impl SonarClient {
         }
         if matches!(response.status().as_u16(), 404 | 405) {
             return Err(SonarError::ApiChanged(format!(
-                "Sonar가 Master - Personal 변경 경로를 지원하지 않습니다 ({})",
+                "Sonar가 Personal 믹서 변경 경로를 지원하지 않습니다 ({})",
                 response.status()
             )));
         }
@@ -225,6 +225,42 @@ impl SonarClient {
             .iter()
             .find(|item| item.stream_redirection_id == id)
             .ok_or_else(|| SonarError::ApiChanged(format!("streamRedirections에 {id} 항목이 없습니다")))
+    }
+
+    async fn read_mixer(&self, base: &str) -> Result<Mixer, SonarError> {
+        let data: Value = self.get_json(format!("{base}/volumeSettings/streamer")).await?;
+        Ok(Mixer::parse(&data))
+    }
+
+    pub async fn adjust(&self, channel: Channel, change: Change) -> Result<Mixer, SonarError> {
+        let base = self.base().await?;
+        self.ensure_streamer_mode(&base).await?;
+        let before = self.read_mixer(&base).await?;
+        let mut expected = before.personal[channel as usize]
+            .ok_or_else(|| SonarError::ApiChanged(format!("{channel:?} 상태를 확인할 수 없습니다")))?;
+        let path = match change {
+            Change::Volume(percent) if percent <= 100 => format!("volume/{}", f32::from(percent) / 100.),
+            Change::Volume(_) => return Err(SonarError::Verification("볼륨 범위를 벗어났습니다".into())),
+            Change::Mute(muted) => format!("isMuted/{muted}"),
+        };
+        change.apply(&mut expected);
+        self.put_internal_api(format!(
+            "{base}/volumeSettings/streamer/monitoring/{}/{path}",
+            channel.key()
+        ))
+        .await?;
+        let after = self.read_mixer(&base).await?;
+        if after.personal[channel as usize] != Some(expected)
+            || after.stream != before.stream
+            || Channel::ALL
+                .into_iter()
+                .any(|other| other != channel && after.personal[other as usize] != before.personal[other as usize])
+        {
+            return Err(SonarError::Verification(format!(
+                "{channel:?} 조절 결과가 예상과 다릅니다. 믹스 연동 설정을 확인하세요"
+            )));
+        }
+        Ok(after)
     }
 
     pub async fn state(&self) -> Result<SonarState, SonarError> {
@@ -262,6 +298,7 @@ impl SonarClient {
             return Err(SonarError::Verification("Personal Mix가 실행 중이 아닙니다".into()));
         }
         Ok(SonarState {
+            mixer: self.read_mixer(&base).await.unwrap_or_default(),
             mode,
             devices,
             input_devices,
@@ -418,7 +455,7 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::{net::TcpListener, sync::Mutex};
 
-    use super::{PersonalVolumeAction, SonarClient, SonarError};
+    use super::{Change, Channel, PersonalVolumeAction, SonarClient, SonarError};
 
     const HEADSET_ID: &str = "{0.0.0.00000000}.{headset}";
     const SPEAKER_ID: &str = "{0.0.0.00000000}.{speaker}";
@@ -432,6 +469,8 @@ mod tests {
     }
 
     struct MockInner {
+        game: f32,
+        media_muted: bool,
         mode: String,
         personal_id: String,
         stream_id: String,
@@ -450,6 +489,8 @@ mod tests {
     impl Default for MockInner {
         fn default() -> Self {
             Self {
+                game: 0.8,
+                media_muted: false,
                 mode: "stream".into(),
                 personal_id: HEADSET_ID.into(),
                 stream_id: STREAM_ID.into(),
@@ -598,7 +639,11 @@ mod tests {
                 },
                 "classic": { "volume": 1.0, "muted": false }
             },
-            "devices": {}
+            "devices": {
+                "game":{"stream":{"monitoring":{"volume":inner.game,"muted":false},"streaming":{"volume":inner.streaming_volume,"muted":false}}},
+                "chatRender":{"stream":{"monitoring":{"volume":0.7,"muted":false}}},
+                "media":{"stream":{"monitoring":{"volume":0.45,"muted":inner.media_muted}}}
+            }
         }))
     }
 
@@ -632,6 +677,27 @@ mod tests {
         };
         let app = Router::new()
             .route("/mode", get(mode))
+            .route(
+                "/volumeSettings/streamer/monitoring/game/volume/{volume}",
+                put(|State(state): State<MockState>, Path(volume): Path<f32>| async move {
+                    let mut inner = state.inner.lock().await;
+                    inner.volume_put_count += 1;
+                    if !inner.ignore_volume_put {
+                        inner.game = volume
+                    }
+                    if inner.mutate_stream_on_put {
+                        inner.streaming_volume = volume
+                    }
+                    StatusCode::OK
+                }),
+            )
+            .route(
+                "/volumeSettings/streamer/monitoring/media/isMuted/{muted}",
+                put(|State(state): State<MockState>, Path(muted): Path<bool>| async move {
+                    state.inner.lock().await.media_muted = muted;
+                    StatusCode::OK
+                }),
+            )
             .route("/audioDevices", get(audio_devices))
             .route("/streamRedirections", get(redirections))
             .route(
@@ -659,6 +725,50 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (SonarClient::with_base(format!("http://{address}")), state)
+    }
+
+    #[tokio::test]
+    async fn personal_channel_writes_keep_other_levels_and_restore_media() {
+        let (client, _) = server(MockInner::default()).await;
+        let mixer = client.adjust(Channel::Game, Change::Volume(55)).await.unwrap();
+        assert_eq!(mixer.personal[Channel::Game as usize].unwrap().percent, 55);
+        assert_eq!(mixer.personal[Channel::Chat as usize].unwrap().percent, 70);
+        assert_eq!(mixer.stream[Channel::Game as usize].unwrap().percent, 80);
+        for muted in [true, false] {
+            let mixer = client.adjust(Channel::Media, Change::Mute(muted)).await.unwrap();
+            let level = mixer.personal[Channel::Media as usize].unwrap();
+            assert_eq!((level.percent, level.muted), (45, muted));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_ignored_or_linked_channel_writes() {
+        for inner in [
+            MockInner {
+                ignore_volume_put: true,
+                ..Default::default()
+            },
+            MockInner {
+                mutate_stream_on_put: true,
+                ..Default::default()
+            },
+        ] {
+            let (client, _) = server(inner).await;
+            assert!(matches!(
+                client.adjust(Channel::Game, Change::Volume(55)).await,
+                Err(SonarError::Verification(_))
+            ));
+        }
+        let (client, state) = server(MockInner {
+            mode: "classic".into(),
+            ..Default::default()
+        })
+        .await;
+        assert!(matches!(
+            client.adjust(Channel::Game, Change::Volume(55)).await,
+            Err(SonarError::WrongMode)
+        ));
+        assert_eq!(state.inner.lock().await.volume_put_count, 0);
     }
 
     #[tokio::test]

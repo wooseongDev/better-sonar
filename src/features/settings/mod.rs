@@ -10,7 +10,7 @@ use auto_launch::AutoLaunch;
 use crate::{app::shortcuts::Hotkeys, windows};
 
 pub(crate) use form::SettingsForm;
-pub(crate) use storage::{AppSettings, ThemePreference};
+pub(crate) use storage::{AppSettings, Layout, ThemePreference};
 pub(crate) use theme::{appearance_panel, apply as apply_theme};
 
 pub(crate) struct Settings {
@@ -45,6 +45,13 @@ impl Settings {
         &self.current
     }
 
+    pub(crate) fn set_layout(&mut self, layout: Layout) -> Result<()> {
+        let mut next = self.current.clone();
+        next.layout = layout;
+        storage::save(&self.path, &next)?;
+        self.current = next;
+        Ok(())
+    }
     pub(crate) fn set_theme(&mut self, preference: ThemePreference) -> Result<bool> {
         if self.current.theme == preference {
             return Ok(false);
@@ -58,9 +65,10 @@ impl Settings {
 
     pub(crate) fn save(&mut self, mut settings: AppSettings, hotkeys: &mut Hotkeys) -> Result<Option<String>> {
         settings.theme = self.current.theme;
+        settings.layout = self.current.layout;
         ensure!(
             settings.headset_device_id.is_none() || settings.headset_device_id != settings.speaker_device_id,
-            "헤드셋과 스피커는 서로 다른 장치여야 합니다"
+            "빠른 전환에는 서로 다른 장치를 선택하세요"
         );
         let old = &self.current;
         hotkeys.set_user(&settings.shortcut).map_err(anyhow::Error::msg)?;

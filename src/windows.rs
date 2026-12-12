@@ -158,3 +158,47 @@ pub fn installer_kind(exe: &Path) -> Option<InstallerKind> {
         _ => None,
     }
 }
+
+pub fn position_popup(window: &Window, cx: &gpui::App, anchor: (i32, i32), height: i32) {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos},
+        },
+    };
+    let Some(hwnd) = hwnd(window) else { return };
+    let (x, y) = anchor;
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let mut dpi = 96;
+        let mut dy = 96;
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
+        let scale = |n: i32| (n * dpi as i32 + 48) / 96;
+        let area = info.rcWork;
+        let gap = scale(10);
+        let w = scale(380).min(area.right - area.left - 2 * gap);
+        let h = scale(height).min(area.bottom - area.top - 2 * gap);
+        let left = (x - w / 2).clamp(area.left + gap, area.right - gap - w);
+        let top = if y < (area.top + area.bottom) / 2 {
+            y + gap
+        } else {
+            y - gap - h
+        };
+        let top = top.clamp(area.top + gap, area.bottom - gap - h);
+        // WM_SIZE must run outside GPUI's current window update.
+        cx.foreground_executor()
+            .spawn(async move {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), left, top, w, h, SWP_NOACTIVATE);
+            })
+            .detach();
+    }
+}

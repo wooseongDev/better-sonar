@@ -23,6 +23,8 @@ pub(crate) fn apply(preference: ThemePreference, window: &mut Window, cx: &mut A
     let theme = Theme::global_mut(cx);
     let palette = if mode.is_dark() { DARK } else { LIGHT };
     let colors = &mut theme.colors;
+    colors.slider_bar = rgb(if mode.is_dark() { 0x73dbc8 } else { 0x087968 }).into();
+    colors.slider_thumb = colors.slider_bar;
     colors.background = rgb(palette.background).into();
     colors.foreground = rgb(palette.foreground).into();
     colors.group_box = rgb(palette.panel).into();

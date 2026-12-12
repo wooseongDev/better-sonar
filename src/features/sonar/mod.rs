@@ -1,5 +1,6 @@
 mod client;
-mod device_panel;
+mod mixer;
+pub(crate) use mixer::{Change, Channel, Mixer};
 mod discovery;
 #[cfg(not(test))]
 mod gg_shortcuts;
@@ -14,7 +15,7 @@ use tokio::sync::mpsc;
 use crate::{app::Event, features::settings::AppSettings};
 
 pub(crate) use client::PersonalVolumeAction;
-pub(crate) use device_panel::device_panel;
+
 pub(crate) use runtime::AppRuntime;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub(crate) struct AudioDevice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSnapshot {
+    pub mixer: Mixer,
     pub status: ConnectionStatus,
     pub message: String,
     pub mode: Option<String>,
@@ -59,6 +61,7 @@ pub(crate) struct AppSnapshot {
 impl AppSnapshot {
     fn disconnected(status: ConnectionStatus, message: impl Into<String>, settings: AppSettings) -> Self {
         Self {
+            mixer: Mixer::default(),
             status,
             message: message.into(),
             mode: None,
@@ -85,6 +88,7 @@ fn unix_millis() -> u64 {
 
 pub(crate) enum SonarAction {
     Refresh,
+    Adjust(Channel, Change),
     Toggle,
     Personal(String),
     Stream(String),
@@ -108,6 +112,13 @@ pub(crate) async fn run_sonar(
             }
         };
         let result = match action {
+            SonarAction::Adjust(channel, change) => {
+                let result = runtime.adjust(channel, change).await;
+                if events.send(Event::Adjusted(result)).await.is_err() {
+                    break;
+                }
+                continue;
+            }
             SonarAction::Refresh => Ok(runtime.refresh().await),
             SonarAction::Toggle => runtime.toggle().await,
             SonarAction::Personal(device) => runtime.set_output(&device).await,
@@ -144,6 +155,7 @@ mod tests {
             autostart: false,
             media_keys_enabled: true,
             theme: ThemePreference::Light,
+            layout: Default::default(),
         };
 
         assert_eq!(
@@ -154,7 +166,7 @@ mod tests {
                 "shortcut": "Ctrl+Alt+F9",
                 "autostart": false,
                 "mediaKeysEnabled": true,
-                "theme": "light"
+                "theme": "light", "layout":{"order":["Master","Game","Chat","Media","Aux","Mic"],"visible":[true,true,true,true,false,false]}
             })
         );
         assert_eq!(

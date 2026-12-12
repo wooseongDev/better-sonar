@@ -37,21 +37,26 @@ impl MenuSignature {
                     .map(|value| value.message.clone())
                     .unwrap_or_else(|| "연결 상태 확인 중…".into())
             });
-        let toggle_text = snapshot
-            .map(|value| {
-                if value.personal_device_id == value.settings.headset_device_id {
-                    "스피커로 전환"
-                } else {
-                    "헤드셋으로 전환"
-                }
-            })
-            .unwrap_or("헤드셋 ↔ 스피커 전환")
-            .into();
-        let can_toggle = snapshot.is_some_and(|value| {
-            value.status == ConnectionStatus::Connected
-                && value.settings.headset_device_id.is_some()
-                && value.settings.speaker_device_id.is_some()
+        let target = snapshot.and_then(|value| {
+            let id = if value.personal_device_id == value.settings.headset_device_id {
+                value.settings.speaker_device_id.as_ref()
+            } else {
+                value.settings.headset_device_id.as_ref()
+            }?;
+            value
+                .devices
+                .iter()
+                .find(|device| &device.id == id && device.state == "active")
         });
+        let toggle_text = target
+            .map(|device| format!("{} 전환", device.name))
+            .unwrap_or_else(|| "빠른 전환".into());
+        let can_toggle = target.is_some()
+            && snapshot.is_some_and(|s| {
+                s.status == ConnectionStatus::Connected
+                    && s.settings.headset_device_id.is_some()
+                    && s.settings.speaker_device_id.is_some()
+            });
         let connected = snapshot.is_some_and(|value| value.status == ConnectionStatus::Connected);
         let menu_devices = |devices: &[AudioDevice], current_device_id: Option<&str>| {
             devices
@@ -249,6 +254,7 @@ mod tests {
 
     fn snapshot() -> AppSnapshot {
         AppSnapshot {
+            mixer: Default::default(),
             status: ConnectionStatus::Connected,
             message: "연결됨".into(),
             mode: Some("stream".into()),
@@ -315,10 +321,13 @@ mod tests {
     }
 
     #[test]
-    fn periodic_timestamp_changes_do_not_change_the_menu_signature() {
+    fn refreshing_volume_or_timestamp_keeps_the_open_menu() {
         let first = snapshot();
         let mut refreshed = first.clone();
         refreshed.last_updated_at = 2;
+        refreshed.mixer = crate::features::sonar::Mixer::parse(&serde_json::json!({
+            "devices":{"game":{"stream":{"monitoring":{"volume":0.55,"muted":false}}}}
+        }));
 
         assert_eq!(
             MenuSignature::from_snapshot(Some(&first)),
