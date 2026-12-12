@@ -317,7 +317,7 @@ impl Desktop {
             && handle
                 .update(cx, |root, window, cx| {
                     if let Ok(view) = root.view().clone().downcast::<MainView>() {
-                        view.update(cx, |view, cx| view.show_mixer(window, cx));
+                        view.update(cx, MainView::show_mixer);
                     }
                     windows::show(window)
                 })

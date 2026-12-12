@@ -1,5 +1,6 @@
 mod editor;
 mod mixer;
+mod volume_slider;
 
 use super::{hint, title};
 use crate::{
@@ -18,7 +19,6 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
     button::{Button, ButtonVariants},
-    slider::{SliderEvent, SliderState},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,7 +63,6 @@ pub(crate) struct MainView {
     stream: bool,
     picker: Option<Device>,
     layout: Option<Layout>,
-    sliders: [Entity<SliderState>; 6],
     _subscriptions: Vec<Subscription>,
 }
 fn row() -> Div {
@@ -101,7 +100,7 @@ impl MainView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut subscriptions = vec![
-            cx.observe_in(&snapshot, window, |view, _, window, cx| view.sync(window, cx)),
+            cx.observe(&snapshot, |_, _, cx| cx.notify()),
             cx.observe(&notice, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |view, window, cx| {
                 if view.snapshot.read(cx).settings.theme == ThemePreference::System {
@@ -114,26 +113,13 @@ impl MainView {
                 }
                 if !window.is_window_active() && view.stream {
                     view.stream = false;
-                    view.sync(window, cx)
+                    cx.notify()
                 }
             }),
         ];
         if let Some(updates) = &updates {
             subscriptions.push(cx.observe(updates, |_, _, cx| cx.notify()))
         }
-        window.on_next_frame(|window, _| window.refresh());
-        let sliders = Channel::ALL.map(|channel| {
-            let percent = snapshot.read(cx).mixer.personal[channel as usize].map_or(0, |l| l.percent);
-            let slider = cx.new(|_| SliderState::new().default_value(f32::from(percent)));
-            subscriptions.push(cx.subscribe(&slider, move |view, _, event, cx| {
-                let SliderEvent::Change(value) = event;
-                if !view.stream {
-                    view.adjust(channel, Change::Volume(value.start().round() as u8));
-                    cx.notify();
-                }
-            }));
-            slider
-        });
         Self {
             snapshot,
             settings,
@@ -147,17 +133,16 @@ impl MainView {
             stream: false,
             picker: None,
             layout: None,
-            sliders,
             _subscriptions: subscriptions,
         }
     }
 
-    pub(crate) fn show_mixer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_mixer(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Mixer;
         self.picker = None;
         self.layout = None;
         self.stream = false;
-        self.sync(window, cx);
+        cx.notify();
     }
 
     pub(crate) fn popup_height(s: &AppSnapshot) -> i32 {
@@ -170,18 +155,6 @@ impl MainView {
 
     fn adjust(&self, channel: Channel, change: Change) {
         let _ = self.events.try_send(Event::Sonar(SonarAction::Adjust(channel, change)));
-    }
-    fn sync(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let mixer = self.snapshot.read(cx).mixer;
-        let levels = if self.stream { mixer.stream } else { mixer.personal };
-        for (slider, level) in self.sliders.iter().zip(levels) {
-            if let Some(level) = level
-                && slider.read(cx).value().start() != f32::from(level.percent)
-            {
-                slider.update(cx, |s, cx| s.set_value(f32::from(level.percent), window, cx));
-            }
-        }
-        cx.notify()
     }
     fn header(&self, cx: &Context<Self>) -> Div {
         let bar = pair()
@@ -207,7 +180,7 @@ impl MainView {
                     .ghost()
                     .label(label)
                     .when(self.page == page, |b| b.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                    .on_click(cx.listener(move |view, _, _, cx| {
                         view.page = page;
                         view.picker = None;
                         view.layout = None;
@@ -218,7 +191,7 @@ impl MainView {
                                 cx.notify()
                             })
                         }
-                        view.sync(window, cx)
+                        cx.notify()
                     })),
             );
         }
