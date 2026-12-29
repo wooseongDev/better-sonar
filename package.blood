@@ -1,0 +1,30 @@
+Package {
+    name: "sonar"
+    version: "0.0.12"
+    entry: "sonar.main"
+    windows: Windows { icon: "assets/icon.ico", product: "Better Sonar", description: "Better Sonar" }
+    ffi: Ffi {
+        symbols: [
+            "sonar_proc", "sonar_worker", "AppendMenuW", "CreateMutexW",
+            "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyMenu",
+            "DispatchMessageW", "DwmSetWindowAttribute", "EnableWindow", "FillRect",
+            "FindWindowW", "GetCapture", "GetClientRect", "GetCursorPos",
+            "GetDlgCtrlID", "GetDlgItem", "GetDoubleClickTime", "GetLastError",
+            "GetMessageW", "GetModuleFileNameW", "GetModuleHandleW", "GetStockObject",
+            "GetWindowLongPtrW", "GetWindowTextW", "InitCommonControls", "KillTimer",
+            "LoadIconW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
+            "RedrawWindow", "RegDeleteKeyValueW", "RegGetValueW", "RegisterHotKey",
+            "RegisterWindowMessageW", "RegSetKeyValueW", "SendMessageW", "SetBkColor",
+            "SetDCBrushColor", "SetForegroundWindow", "SetTextColor", "SetTimer",
+            "SetWindowLongPtrW", "SetWindowTextW", "SetWindowTheme", "Shell_NotifyIconW",
+            "ShellExecuteW", "ShowWindow", "Sleep", "TrackPopupMenu",
+            "TranslateMessage", "UnregisterHotKey", "WinHttpCloseHandle", "WinHttpConnect",
+            "WinHttpOpen", "WinHttpOpenRequest", "WinHttpQueryHeaders", "WinHttpReadData",
+            "WinHttpReceiveResponse", "WinHttpSendRequest", "WinHttpSetOption", "WinHttpSetTimeouts",
+        ]
+        windows: Link {
+            libs: ["user32", "shell32", "comctl32", "winhttp", "advapi32", "gdi32", "dwmapi", "uxtheme"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

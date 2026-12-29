@@ -1,0 +1,33 @@
+namespace sonar
+
+priv struct Job {
+    hwnd: u64
+    root: str
+    state: State
+    settings: Settings
+    command: u64
+    value: u64
+}
+
+@c_fn("sonar_worker")
+pub fn worker(handle: u64) -> u32 {
+    provide { Win, Http, std.sys.SystemFs } {
+        let .Some(job) = std.hot.try_box_take<Job>(handle) else { return 1 }
+        let ok = job.command == 2 || change(job.state,job.settings,job.command,job.value)
+        job.state = load_state(job.root)
+        if !ok { job.state.status = "Sonar 변경을 확인할 수 없습니다. 장치와 연결 상태를 확인하세요." }
+        let hwnd = job.hwnd
+        let _ = std.hot.try_box_put(handle,move job)
+        let _ = Win.post(hwnd,JOB_DONE,handle,0)
+        0
+    }
+}
+
+priv fn start_job(move job: Job) -> u64 needs { Win } {
+    let .Ok(handle) = std.hot.try_box_new_shared(move job) else { return 0 }
+    if Win.queue(Win.worker_address().raw(),handle,0) == 0 {
+        let _ = std.hot.try_box_drop<Job>(handle)
+        return 0
+    }
+    handle
+}

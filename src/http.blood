@@ -1,0 +1,80 @@
+namespace sonar
+
+priv extern service Http {
+    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeout(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn connect(h: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn request(h: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, refer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn option(h: u64, key: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption"
+    fn send(h: u64, headers: u64, len: u32, data: u64, size: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(h: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn status(h: u64, info: u32, name: u64, mut code: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn read(h: u64, @ptr mut data: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData"
+    fn close(h: u64) -> i32 = "WinHttpCloseHandle"
+    fn sleep(ms: u32) = "Sleep"
+}
+
+priv struct Endpoint { host: str, port: u16, tls: bool }
+
+priv fn endpoint(address: str, tls: bool) -> Option<Endpoint> {
+    let raw = if tls { address.clone() } else { address.strip_prefix("http://") ?? "" }
+    let authority = raw.strip_suffix("/") ?? raw.clone()
+    let v6 = authority.starts_with("[::1]:")
+    let parts = authority.split(":")
+    if !v6 && parts.len() != 2 { return .None }
+    let host = if v6 { "[::1]" } else { parts.get(0) ?? "" }
+    if host != "127.0.0.1" && host != "[::1]" && !(host == "localhost" && !tls) { return .None }
+    let digits = if v6 { authority.strip_prefix("[::1]:") ?? "" } else { parts.get(1) ?? "" }
+    let port = std.num.parse_u64(digits) ?? 0
+    if port == 0 || port > 65535 || "$port" != digits { return .None }
+    .Some(Endpoint { host, port: port.to_u16(), tls })
+}
+
+priv fn request(server: Endpoint, verb: str, path: str) -> Option<str> needs { Http } {
+    let .Some(bytes) = transfer(server,verb,path,4194304) else { return .None }
+    .Some(bytes.to_str() ?? "")
+}
+
+priv fn transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<Vec<u8>> needs { Http } {
+    let release = server.host == "github.com"
+    let session = Http.open(wide("Better Sonar").view_of(), 1, 0, 0, 0)
+    if session == 0 { return .None }
+    defer { let _ = Http.close(session) }
+    if release { let _ = Http.timeout(session,5000,10000,10000,30000) } else if Http.timeout(session, 800, 800, 1000, 1000) == 0 { return .None }
+    let conn = Http.connect(session, wide(server.host).view_of(), server.port, 0)
+    if conn == 0 { return .None }
+    defer { let _ = Http.close(conn) }
+    let flags: u32 = if server.tls { 0x00800000 } else { 0 }
+    let req = Http.request(conn, wide(verb).view_of(), wide(path).view_of(), 0, 0, 0, flags)
+    if req == 0 { return .None }
+    defer { let _ = Http.close(req) }
+    // GG uses a self-signed certificate. Never follow a redirect with this exception.
+    let redirects = if release { 1u32 } else { 0u32 }
+    if Http.option(req, 88, mut redirects, 4) == 0 { return .None }
+    if server.tls && !release {
+        let security = 0x3300u32
+        if Http.option(req, 31, mut security, 4) == 0 { return .None }
+    }
+    if Http.send(req, 0, 0, 0, 0, 0, 0) == 0 || Http.receive(req, 0) == 0 { return .None }
+    let code = 0u32
+    let size = 4u32
+    if Http.status(req, 0x20000013, 0, mut code, mut size, 0) == 0 || code < 200 || code >= 300 { return .None }
+    let bytes = Vec.new<u8>()
+    let buf = Vec.filled<u8>(8192, 0)
+    while bytes.len() <= limit {
+        let count = 0u32
+        if Http.read(req, mut buf.view_of_mut(), 8192, mut count) == 0 { return .None }
+        if count == 0 { return .Some(bytes) }
+        bytes.push_bytes(buf.view_range(0, count.to_u64()))
+    }
+    .None
+}
+
+test "discovery rejects remote hosts, credentials and embedded paths" {
+    assert endpoint("127.0.0.1:1234", true) is .Some(_)
+    assert endpoint("http://localhost:1234/", false) is .Some(_)
+    assert endpoint("http://127.0.0.1:80@evil.com", false) is .None
+    assert endpoint("http://localhost:80/path", false) is .None
+    assert endpoint("10.0.0.1:443", true) is .None
+    assert endpoint("https://localhost:443", false) is .None
+}

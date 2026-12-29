@@ -22,16 +22,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        run: rustup toolchain install --no-self-update
+      - name: Install Blood
+        run: ./scripts/install-blood.ps1
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-
-      - name: Check Rust formatting
-        run: cargo fmt --all --check
-
-      - name: Run Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Run tests
-        run: cargo test --locked --workspace
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - name: Exercise the Windows tray
+        run: |
+          New-Item -ItemType Directory -Force target/debug
+          blood build -o target/debug/better-sonar.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/smoke-windows.ps1

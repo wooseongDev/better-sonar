@@ -1,0 +1,210 @@
+namespace sonar
+
+priv fn load_state(root: str) -> State needs { Http, std.sys.Fs } {
+    let status = ""
+    let .Some(server) = discover(root, mut status) else { return State { status } }
+    refresh(server)
+}
+
+priv fn change(state: State, s: Settings, id: u64, value: u64) -> bool needs { Http } {
+    let .Some(server) = state.server else { return false }
+    if id == 93 {
+        if s.first == "" || s.second == "" || s.first == s.second { return false }
+        return switch_device(server,0,if current(state,0) == s.first { s.second } else { s.first })
+    }
+    if id >= 1000 {
+        let index = (id-1000)/3
+        if index >= state.devices.len() { return false }
+        return switch_device(server,(id-1000)%3,state.devices[index].id)
+    }
+    if id >= 200 && id < 226 {
+        let action = if id < 210 { "mute" } else if id < 220 { "up" } else { "down" }
+        return adjust(server,id%10,action,0)
+    }
+    if id >= 30 && id < 36 { return adjust(server,s.order[id-30],"volume",value) }
+    if id >= 50 && id < 56 { return adjust(server,s.order[id-50],"mute",0) }
+    false
+}
+
+priv fn run() needs { Win, Http, std.sys.Env, std.sys.Fs } {
+    let hidden = std.sys.Env.arg(0).unwrap_or("") == "--autostart"
+    let mutex = Win.mutex(0,0,wide(r#"Local\BetterSonar.Instance"#).view_of())
+    if mutex == 0 || Win.last_error() == 183 {
+        if !hidden {
+            let other = Win.find(wide("STATIC").view_of(),wide("Better Sonar").view_of())
+            if other != 0 { let _ = Win.post(other,REOPEN,0,0) }
+        }
+        return
+    }
+    let path = Vec.filled<u16>(32768,0)
+    let len = Win.path(0,mut path.view_of_mut(),32768)
+    path.truncate(len.to_u64())
+    let exe = std.utf16.utf16_to_utf8_lossy(path.view_of())
+    let dir = std.path.parent(exe) ?? ""
+    let installed = std.sys.Fs.exists("$dir/installer-kind") ?? false
+    let suffix = if installed { "" } else { ".dev" }
+    let .Some(appdata) = std.sys.Env.var("APPDATA") else { return }
+    let folder = "$appdata/dev.wooseong.better-sonar$suffix"
+    let root = std.sys.Env.var("PROGRAMDATA").unwrap_or("C:/ProgramData")
+    let s = settings(read_json("$folder/settings.json"))
+    Win.init()
+    let h = Win.create(0,wide("STATIC").view_of(),wide("Better Sonar").view_of(),0x02ca0006,180,120,674,606,0,0,Win.module(0),0)
+    if h == 0 { return }
+    let _ = Win.subclass(h,-4,Win.callback().raw())
+    let icon = Win.icon(Win.module(0),1)
+    let _ = Win.send(h,128,0,icon)
+    // NOTIFYICONDATAW and MSG use the x64 Windows ABI.
+    let tray = Vec.filled<u64>(122,0)
+    tray[0] = 976
+    tray[1] = h
+    tray[2] = 0x300000001
+    tray[3] = TRAY.to_u64()
+    tray[4] = icon
+    let taskbar = Win.register_message(wide("TaskbarCreated").view_of())
+    let tray_ready = Win.notify(0,tray.view_of()) != 0
+    defer { let _ = Win.notify(2,tray.view_of()) }
+    build_ui(h,s)
+    apply_theme(h,s.theme)
+    if !hidden { open_window(h) }
+    let keys = register(h,s)
+    let state = State {}
+    let pending = std.VecDeque.new<Job>()
+    let active = start_job(Job { hwnd: h, root: root.clone(), state: State {}, settings: s.clone(), command: 2, value: 0 })
+    render(h,state,s)
+    if !keys { label(h,1,"단축키를 등록할 수 없습니다. 다른 키를 선택하세요.") }
+    let _ = Win.timer(h,1,2000,0)
+    let double_click = false
+    let data = Vec.filled<u64>(6,0)
+    while Win.get(mut data.view_of_mut(),0,0,0) > 0 {
+        let msg = data[1].to_u32()
+        let wp = data[2]
+        let lp = data[3]
+        let id = 0u64
+        let value = 0u64
+        if msg == taskbar && taskbar != 0 {
+            tray_ready = Win.notify(0,tray.view_of()) != 0
+            continue
+        }
+        if msg == REOPEN {
+            open_window(h)
+            continue
+        }
+        if msg == JOB_DONE {
+            if wp != active || active == 0 { continue }
+            if std.hot.try_box_into_inner<Job>(active) is .Some(done) {
+                state = done.state
+                render(h,state,s)
+                if !keys { label(h,1,"단축키를 등록할 수 없습니다. 다른 키를 선택하세요.") }
+                active = 0
+                if pending.pop_front() is .Some(next) {
+                    if next.command == 93 { next.state = state.clone() }
+                    active = start_job(next)
+                }
+            }
+            continue
+        }
+        if msg == WM_TIMER && data[0] == h && wp == 2 {
+            let _ = Win.stop_timer(h,2)
+            id = tray_menu(h,state,s,true)
+        } else if msg == WM_TIMER && data[0] == h {
+            if !tray_ready { tray_ready = Win.notify(0,tray.view_of()) != 0 }
+            if active != 0 { continue }
+            id = 2
+        } else if msg == TRAY {
+            if lp == 515 {
+                let _ = Win.stop_timer(h,2)
+                double_click = true
+                open_window(h)
+                continue
+            }
+            if lp == 514 {
+                if !double_click { let _ = Win.timer(h,2,Win.double_click(),0) }
+                double_click = false
+                continue
+            }
+            if lp != 517 { continue }
+            id = tray_menu(h,state,s,false)
+        } else if msg == WM_HOTKEY {
+            id = match wp { 1 => 93, 2 => 200, 3 => 220, _ => 210 }
+        } else if msg == SCROLL {
+            if wp < 30 || wp >= 36 { continue }
+            id = wp
+            value = lp
+        } else if msg == COMMAND {
+            id = wp & 65535
+            if id >= 80 && id <= 84 {
+                if (wp >> 16) != 1 { continue }
+                let idx = Win.send(lp,327,0,0)
+                let selection = Win.send(lp,336,idx,0)
+                if selection > state.devices.len() { continue }
+                if id >= 83 {
+                    let device = if selection == 0 { "" } else { state.devices[selection-1].id.clone() }
+                    let next = s.clone()
+                    if id == 83 { next.first = device } else { next.second = device }
+                    if save(folder,next) { s = next } else { label(h,1,"설정을 저장하지 못했습니다") }
+                    continue
+                }
+                if selection == 0 { continue }
+                id = 1000+(selection-1)*3+(id-80)
+            } else if (wp >> 16) != 0 { continue }
+        } else {
+            let _ = Win.translate(data.view_of())
+            let _ = Win.dispatch(data.view_of())
+            continue
+        }
+        if id == 97 { break }
+        if id == 98 {
+            open_window(h)
+            continue
+        }
+        if id == 96 {
+            if update(h,dir,folder) { break }
+            continue
+        }
+        if id == 99 || id == 92 || (id >= 10 && id < 16) || (id >= 21 && id < 26) {
+            let next = s.clone()
+            if id == 99 {
+                next.theme = match s.theme { "system" => "dark", "dark" => "light", _ => "system" }
+            } else if id == 92 {
+                let buf = Vec.filled<u16>(128,0)
+                let n = Win.read(item(h,91),mut buf.view_of_mut(),128)
+                buf.truncate(n.to_u64())
+                next.shortcut = std.utf16.utf16_to_utf8_lossy(buf.view_of())
+                next.media = checked(h,95)
+                next.startup = checked(h,94)
+                if !register(h,next) || !autostart(exe,installed,next.startup) {
+                    let _ = register(h,s)
+                    label(h,1,"단축키 또는 자동 시작을 등록하지 못했습니다")
+                    continue
+                }
+            } else if id < 16 { next.visible[s.order[id-10]] = !s.visible[s.order[id-10]] }
+            else { next.order.swap(id-20,id-21) }
+            if save(folder,next) {
+                s = next
+                if id == 92 { keys = true }
+                if id == 99 { apply_theme(h,s.theme) }
+                render(h,state,s)
+                label(h,1,"설정을 저장했습니다")
+            } else {
+                if id == 92 {
+                    let _ = register(h,s)
+                    let _ = autostart(exe,installed,s.startup)
+                }
+                render(h,state,s)
+                label(h,1,"설정을 저장하지 못했습니다")
+            }
+            continue
+        }
+        if id == 2 || id == 93 || (id >= 30 && id < 36) || (id >= 50 && id < 56) || id >= 200 {
+            let job = Job { hwnd: h, root: root.clone(), state: state.clone(), settings: s.clone(), command: id, value }
+            if active == 0 {
+                active = start_job(job)
+                if active == 0 { label(h,1,"Sonar 작업을 시작할 수 없습니다") }
+            } else if id != 2 && pending.len() < 32 { pending.push_back(job) }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs } {
+    provide { Win, Http } { run() }
+}

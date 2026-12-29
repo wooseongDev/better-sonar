@@ -20,6 +20,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Blood
+        run: ./scripts/install-blood.ps1
+
       - name: Install NSIS
         run: choco install nsis --no-progress -y
 

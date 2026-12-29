@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## Blood
+
+- 이 프로젝트는 `package.blood`와 `.blood` 파일로 구성된 Blood 패키지다.
+- 문법과 언어 규칙은 `blood guide`로 확인한다.
+- 표준 라이브러리의 타입과 함수 시그니처는 `blood guide std`로 확인한다.
+- 전체 가이드 목록은 `blood guide list`로 확인한다.
+- 코드 수정 후 `blood check`와 `blood test`를 실행한다. 두 명령 모두 디스크의 변경 사항을 자동으로 동기화한다.
+
 ## 커밋과 PR 제목
 
 - 커밋 메시지와 PR 제목은 Conventional Commits의 `유형: 설명` 형식으로 작성한다.
