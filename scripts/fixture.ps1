@@ -7,12 +7,20 @@ function Start-SonarFixture([string]$Directory) {
     $rsa.ExportRSAPrivateKeyPem() | Set-Content (Join-Path $Directory 'key.pem')
     $rsa.Dispose()
     $cert.Dispose()
-    $server = Start-Process node -ArgumentList "`"$PSScriptRoot/sonar-fixture.cjs`"" -WindowStyle Hidden -WorkingDirectory $Directory -PassThru
+    $log = Join-Path $Directory 'fixture.stderr.log'
+    $server = Start-Process node -ArgumentList "`"$PSScriptRoot/sonar-fixture.cjs`"" -WindowStyle Hidden -WorkingDirectory $Directory -PassThru -RedirectStandardError $log
     $props = Join-Path $Directory 'SteelSeries/GG/coreProps.json'
-    for ($i = 0; $i -lt 100 -and !(Test-Path $props); $i++) { Start-Sleep -Milliseconds 50 }
-    if (!(Test-Path $props)) {
-        if (!$server.HasExited) { $server.Kill(); $server.WaitForExit() }
-        throw 'Local GG fixture did not start'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath $props)) {
+        if ($server.WaitForExit(50)) {
+            $server.WaitForExit()
+            throw "GG fixture in $Directory exited with $($server.ExitCode). $(Get-Content -LiteralPath $log -Raw)"
+        }
+        if ($timer.Elapsed.TotalSeconds -ge 30) {
+            $server.Kill()
+            $server.WaitForExit()
+            throw "GG fixture in $Directory timed out after 30s. $(Get-Content -LiteralPath $log -Raw)"
+        }
     }
     return $server
 }

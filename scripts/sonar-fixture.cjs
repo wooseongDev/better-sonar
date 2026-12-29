@@ -89,8 +89,9 @@ sonar.listen(0, "127.0.0.1", () => {
   });
   gg.listen(0, "127.0.0.1", () => {
     fs.mkdirSync("SteelSeries/GG", { recursive: true });
-    fs.writeFileSync("SteelSeries/GG/coreProps.json", JSON.stringify({
+    fs.writeFileSync("SteelSeries/GG/coreProps.tmp", JSON.stringify({
       ggEncryptedAddress: "127.0.0.1:" + gg.address().port,
     }));
+    fs.renameSync("SteelSeries/GG/coreProps.tmp", "SteelSeries/GG/coreProps.json");
   });
 });
