@@ -6,6 +6,7 @@ priv struct Settings {
     shortcut: str = "Ctrl+Alt+F9"
     startup: bool = false
     media: bool = true
+    dev_hotkeys: bool = false
     theme: str = "system"
     order: Vec<u64> = [0,1,2,3,4,5]
     visible: Vec<bool> = [true,true,true,true,false,false]
@@ -16,6 +17,7 @@ priv fn settings(raw: std.json.Value) -> Settings {
         first: string(raw, "headsetDeviceId")
         second: string(raw, "speakerDeviceId")
         shortcut: field(raw, "shortcut").as_str().unwrap_or("Ctrl+Alt+F9")
+        dev_hotkeys: flag(raw, "devHotkeys")
         startup: flag(raw, "autostart")
         media: field(raw, "mediaKeysEnabled").as_bool().unwrap_or(true)
         theme: field(raw, "theme").as_str().unwrap_or("system")
@@ -55,7 +57,8 @@ priv fn serialize(s: Settings) -> str {
         order = "$order$sep${quote(channel(s.order[i]))}"
         visible = "$visible$sep${s.visible[i]}"
     }
-    "{\"headsetDeviceId\":${optional(s.first)},\"speakerDeviceId\":${optional(s.second)},\"shortcut\":${quote(s.shortcut)},\"autostart\":${s.startup},\"mediaKeysEnabled\":${s.media},\"theme\":${quote(s.theme)},\"layout\":{\"order\":[$order],\"visible\":[$visible]}}"
+    let dev = if s.dev_hotkeys { ",\"devHotkeys\":true" } else { "" }
+    "{\"headsetDeviceId\":${optional(s.first)},\"speakerDeviceId\":${optional(s.second)},\"shortcut\":${quote(s.shortcut)},\"autostart\":${s.startup},\"mediaKeysEnabled\":${s.media}$dev,\"theme\":${quote(s.theme)},\"layout\":{\"order\":[$order],\"visible\":[$visible]}}"
 }
 
 priv fn save(folder: str, s: Settings) -> bool needs { std.sys.Fs } {
