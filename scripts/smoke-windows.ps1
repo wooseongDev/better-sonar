@@ -14,6 +14,10 @@ using System.Runtime.InteropServices;
 
 public static class SonarWindow {
     [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
@@ -89,6 +93,13 @@ function Wait-ForWindow([Diagnostics.Process]$App, [bool]$Visible) {
         $App.Refresh()
         if ($App.HasExited) { throw "Blood application exited with $($App.ExitCode)" }
         if (($App.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible) {
+            # Blood exposes scrolled-out controls to UI Automation but cannot invoke them.
+            if ($Visible) {
+                $scale = [SonarWindow]::GetDpiForWindow($App.MainWindowHandle) / 96
+                if (![SonarWindow]::SetWindowPos($App.MainWindowHandle, 0, 0, 0, (760 * $scale), (960 * $scale), 0x16)) {
+                    throw 'Could not size the mixer for UI Automation'
+                }
+            }
             return $App.MainWindowHandle
         }
         Start-Sleep -Milliseconds 100
@@ -136,14 +147,18 @@ try {
     Invoke-Control '테마: 시스템'
     $null = Wait-Control '테마: 어둡게'
     Invoke-Control '출력 전환'
-    Invoke-Control 'Master'
     $file = Join-Path $settings.FullName 'settings.json'
     $speakers = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Speakers')
     for ($i = 0; $i -lt 100; $i++) {
+        if ($panel.FindAll([System.Windows.Automation.TreeScope]::Descendants, $speakers).Count -eq 3) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    if ($i -eq 100) { throw 'Output switch did not select Speakers' }
+    Invoke-Control 'Master'
+    for ($i = 0; $i -lt 100; $i++) {
         $saved = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-        if ($saved.theme -eq 'dark' -and $saved.layout -and !$saved.layout.visible[0] -and
-            $panel.FindAll([System.Windows.Automation.TreeScope]::Descendants, $speakers).Count -eq 3) { break }
+        if ($saved.theme -eq 'dark' -and $saved.layout -and !$saved.layout.visible[0]) { break }
         Start-Sleep -Milliseconds 50
     }
     $requests = Get-Content (Join-Path $fixture.FullName 'requests.txt')
