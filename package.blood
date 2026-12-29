@@ -2,28 +2,28 @@ Package {
     name: "sonar"
     version: "0.0.12"
     entry: "sonar.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
     windows: Windows { icon: "assets/icon.ico", product: "Better Sonar", description: "Better Sonar" }
     ffi: Ffi {
         symbols: [
             "sonar_proc", "sonar_worker", "AppendMenuW", "CreateMutexW",
+            "CreateIcon", "DestroyIcon",
             "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyMenu",
-            "DispatchMessageW", "DwmSetWindowAttribute", "EnableWindow", "FillRect",
-            "FindWindowW", "GetCapture", "GetClientRect", "GetCursorPos",
-            "GetDlgCtrlID", "GetDlgItem", "GetDoubleClickTime", "GetLastError",
-            "GetMessageW", "GetModuleFileNameW", "GetModuleHandleW", "GetStockObject",
-            "GetWindowLongPtrW", "GetWindowTextW", "InitCommonControls", "KillTimer",
+            "FindWindowW", "GetCursorPos", "GetDoubleClickTime", "GetLastError",
+            "GetModuleFileNameW", "GetModuleHandleW", "GetWindowLongPtrW", "KillTimer",
             "LoadIconW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
-            "RedrawWindow", "RegDeleteKeyValueW", "RegGetValueW", "RegisterHotKey",
-            "RegisterWindowMessageW", "RegSetKeyValueW", "SendMessageW", "SetBkColor",
-            "SetDCBrushColor", "SetForegroundWindow", "SetTextColor", "SetTimer",
-            "SetWindowLongPtrW", "SetWindowTextW", "SetWindowTheme", "Shell_NotifyIconW",
-            "ShellExecuteW", "ShowWindow", "Sleep", "TrackPopupMenu",
-            "TranslateMessage", "UnregisterHotKey", "WinHttpCloseHandle", "WinHttpConnect",
-            "WinHttpOpen", "WinHttpOpenRequest", "WinHttpQueryHeaders", "WinHttpReadData",
-            "WinHttpReceiveResponse", "WinHttpSendRequest", "WinHttpSetOption", "WinHttpSetTimeouts",
+            "RegDeleteKeyValueW", "RegGetValueW", "RegisterHotKey", "RegisterWindowMessageW",
+            "RegSetKeyValueW", "SetForegroundWindow", "SetTimer", "SetWindowLongPtrW",
+            "Shell_NotifyIconW", "ShellExecuteW", "Sleep", "TrackPopupMenu", "EndMenu",
+            "UnregisterHotKey", "WinHttpCloseHandle", "WinHttpConnect", "WinHttpOpen",
+            "WinHttpOpenRequest", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpReceiveResponse",
+            "WinHttpSendRequest", "WinHttpSetOption", "WinHttpSetTimeouts",
         ]
         windows: Link {
-            libs: ["user32", "shell32", "comctl32", "winhttp", "advapi32", "gdi32", "dwmapi", "uxtheme"]
+            libs: ["user32", "shell32", "winhttp", "advapi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

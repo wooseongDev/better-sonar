@@ -1,0 +1,281 @@
+namespace sonar
+
+priv enum Msg {
+    Action(u64)
+    Volume(u64,u64)
+    Picker(u64,ui.Id)
+    Dismiss
+    Pick(u64,u64)
+    Edit(ui.FieldChange)
+    DevHotkeys
+    Startup
+    Media
+}
+
+priv struct Mixer {
+    profile: Profile
+    dev_hotkeys: bool
+    switching: bool = false
+    state: State = State {}
+    prefs: Settings
+    theme: ui.tokens.Theme
+    shortcut: ui.TextField = ui.TextField {}
+    startup: bool
+    media: bool
+    picker: Option<(u64,ui.Id)> = .None
+    anchor: Option<ui.Rect> = .None
+    notice: str = ""
+    actions: std.VecDeque<Event> = std.VecDeque.new<Event>()
+    preview: Vec<Option<u64>> = Vec.filled<Option<u64>>(12,.None)
+}
+
+priv fn on_input(mut m: Mixer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Action(id) => m.actions.push_back(Event { msg: ACTION, wp: id })
+        .Volume(row,value) => {
+            m.preview[m.prefs.order[row%6]+(row/6)*6] = .Some(value)
+            m.actions.push_back(Event { msg: ACTION, wp: 30+row, lp: value })
+        }
+        .Picker(row,id) => {
+            m.picker = .Some((row,id))
+            m.anchor = .None
+        }
+        .Dismiss => m.picker = .None
+        .Pick(row,index) => {
+            m.picker = .None
+            m.actions.push_back(Event { msg: ACTION, wp: 80+row, lp: index })
+        }
+        .Edit(change) => { let _ = m.shortcut.apply_change(change) }
+        .DevHotkeys => m.dev_hotkeys = !m.dev_hotkeys
+        .Startup => m.startup = !m.startup
+        .Media => m.media = !m.media
+    }
+    move cmds
+}
+
+priv const CHANNEL_WIDTH: f32 = 94.0
+priv const ROW_HEIGHT: f32 = 42.0
+
+priv fn channel_row(m: Mixer, mut v: ui.View<Msg>, row: u64, ink: ui.StyleId, t: ui.Theme) {
+    let i = m.prefs.order[row]
+    let name = channel(i)
+    let hovered = v.hover_within(v.scope_id().index(i))
+    let fill = if hovered { t.text.with_alpha(0.045) } else { ui.Color.clear() }
+    let highlight = v.style(ui.Style { bg: .Some(fill), pad: ui.Insets.xy(14.0,0.0) })
+    v.row_ix(i,ui.Box { gap: 12.0, align: .Center, h: .Fixed { pt: ROW_HEIGHT }, style: highlight }) { mut v =>
+        v.col("visible",ui.Box { w: .Fixed { pt: CHANNEL_WIDTH } }) { mut v =>
+            ui.kit.checkbox(mut v,"check",name,if m.prefs.visible[i] { .Checked } else { .Unchecked },.Action(10+row),m.theme)
+        }
+        mix_control(m,mut v,row,0,ink)
+        if !m.state.classic { mix_control(m,mut v,row,1,ink) }
+    }
+}
+
+priv fn mix_control(m: Mixer, mut v: ui.View<Msg>, row: u64, bus: u64, ink: ui.StyleId) {
+    let i = m.prefs.order[row]
+    let slot = row+bus*6
+    let name = if bus == 1 { "${channel(i)} Stream" } else { channel(i) }
+    let reading = level(m.state.mixer,i,if m.state.classic { 2 } else { bus })
+    let enabled = reading is .Some(_) && !m.switching
+    let percent = m.preview[i+bus*6].unwrap_or(reading.unwrap_or(Level { percent: 0, muted: false }).percent)
+    let muted = reading is .Some(p) && p.muted
+    let width: f32 = if m.state.classic { 398.0 } else { 152.0 }
+    v.row_ix(bus,ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        ui.kit.slider(mut v,"volume","$name 볼륨",percent.to_f32(),
+            ui.kit.SliderSpec { max: 100.0, step: 1.0, width: width, disabled: !enabled },m.theme,
+            |x| Msg.Volume(slot,x.to_u64()))
+        v.col("value",ui.Box { w: .Fixed { pt: 42.0 } }) { mut v =>
+            v.text("percent",if enabled { "$percent%" } else { "—" },ink)
+        }
+        if enabled {
+            ui.kit.icon_button(mut v,"mute",if muted { "$name 음소거 해제" } else { "$name 음소거" },
+                if muted { "speaker.slash" } else { "speaker.wave.2" },.Md,
+                if muted { .Primary } else { .Ghost },m.theme,.Action(50+slot))
+        } else {
+            v.spacer("mute",.Fixed { pt: 32.0 },.Fixed { pt: 32.0 })
+        }
+    }
+}
+
+priv fn selected_device(m: Mixer, row: u64) -> str {
+    match row { 5 => m.prefs.first.clone(), 6 => m.prefs.second.clone(), _ => current(m.state,row) }
+}
+
+priv fn device_row(m: Mixer, mut v: ui.View<Msg>, row: u64, ink: ui.StyleId) {
+    let title = match row { 5 => "빠른 전환 1", 6 => "빠른 전환 2", _ => route_title(m.state.classic,row) }
+    let id = selected_device(m,row)
+    let selected = "선택 안 함"
+    let available = row >= 5
+    for d in m.state.devices {
+        if d.input == (row == 2) { available = true }
+        if d.id == id { selected = d.name.clone() }
+    }
+    let expanded = m.picker is .Some((open,_)) && open == row
+    let t = if m.theme is .Dark { ui.Theme.dark() } else { ui.Theme.light() }
+    v.row_ix(row,ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("caption",ui.Box { w: .Fixed { pt: 118.0 } }) { mut v => v.text("name",title,ink) }
+        v.stack("picker",ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+            let key = v.scope_id().child("trigger")
+            let st = v.style(ui.Style {
+                bg: .Some(t.bg), border_w: 1.0, border: .Some(if expanded { t.accent } else { t.border })
+                color: .Some(t.text), radius: 6.0, focus_for: key
+                pad: ui.Insets { left: 10.0, right: 32.0, top: 8.0, bottom: 8.0 }
+            })
+            if available && !m.switching {
+                v.button_box("trigger",selected,.Fill,.Fill,st,.Picker(row,key))
+                v.describe(if expanded { ui.EXPANDED } else { 0u8 },"")
+            } else { v.text("empty",selected,st) }
+            v.row("arrow",ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0,0.0) }) { mut v =>
+                v.decorative()
+                v.space()
+                v.system_symbol("chevron",if expanded { "chevron.up" } else { "chevron.down" },14.0,11.0,1u8,.Color { color: t.muted })
+            }
+        }
+    }
+}
+
+priv fn device_menu(m: Mixer, mut v: ui.View<Msg>, row: u64, anchor: ui.Rect) {
+    let t = if m.theme is .Dark { ui.Theme.dark() } else { ui.Theme.light() }
+    let id = selected_device(m,row)
+    let labels = Vec.new<str>()
+    let indices = Vec.new<u64>()
+    let selected: Option<u64> = .None
+    if row >= 5 {
+        labels.push("선택 안 함")
+        indices.push(0)
+        if id == "" { selected = .Some(0) }
+    }
+    for j in 0..m.state.devices.len() {
+        let d = m.state.devices[j]
+        if d.input != (row == 2) { continue }
+        if d.id == id { selected = .Some(labels.len()) }
+        labels.push(d.name.clone())
+        indices.push(j+1)
+    }
+    let below = v.height()-anchor.y-anchor.h-12.0
+    let above = anchor.y-12.0
+    let height = labels.len().to_f32()*32.0+8.0
+    if height > 264.0 { height = 264.0 }
+    let flip = height > below && above > below
+    let room = if flip { above } else { below }
+    if height > room { height = room }
+    let top = if flip { anchor.y-height-4.0 } else { anchor.y+anchor.h+4.0 }
+    let layer = v.style(ui.Style { overlay: true })
+    let panel = v.style(ui.Style {
+        bg: .Some(t.bg), radius: 7.0, border_w: 1.0, border: .Some(t.border)
+        shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.2, pad: ui.Insets.all(4.0)
+    })
+    v.stack("popup",ui.Box { h: .Fill, style: layer }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Dismiss)
+        v.rect("outside",ui.Box.fill())
+        v.on_click(.Dismiss)
+        v.decorative()
+        v.col("position",ui.Box { pad: ui.Insets { left: anchor.x, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("panel",ui.Box { w: .Fixed { pt: anchor.w }, h: .Fixed { pt: height }, style: panel }) { mut v =>
+                v.scroll("choices",ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..labels.len() {
+                        let chosen = selected is .Some(ix) && ix == i
+                        let st = v.style(ui.Style {
+                            color: .Some(t.text), radius: 4.0, pad: ui.Insets.xy(8.0,7.0)
+                            bg: .Some(if chosen { t.text.with_alpha(0.09) } else { ui.Color.clear() })
+                            hover_bg: .Some(t.text.with_alpha(0.13))
+                        })
+                        v.button_box("option$i",labels[i],.Fill,.Fixed { pt: 32.0 },st,.Pick(row,indices[i]))
+                        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw(m: Mixer, mut v: ui.View<Msg>) {
+    v.stack("window",ui.Box.fill()) { mut v =>
+        draw_body(m,mut v)
+        if m.picker is .Some((row,_)) && m.anchor is .Some(anchor) {
+            device_menu(m,mut v,row,anchor)
+        }
+    }
+}
+
+priv fn draw_body(m: Mixer, mut v: ui.View<Msg>) {
+    let t = if m.theme is .Dark { ui.Theme.dark() } else { ui.Theme.light() }
+    let ink = v.style(ui.Style { color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let title = v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(21.0,ui.FACE_SEMIBOLD) })
+    let bg = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(18.0) })
+    let card = v.style(ui.Style { bg: .Some(t.surface), radius: 12.0, border: .Some(t.border), border_w: 1.0, pad: ui.Insets.all(14.0) })
+    let section = ui.Box { gap: 8.0, style: card }
+    let mixer = ui.Box { style: card, pad: ui.Insets.xy(1.0,8.0) }
+    let line = ui.Box { gap: 10.0, align: .Center }
+    let mode = match m.prefs.theme { "dark" => "어둡게", "light" => "밝게", _ => "시스템" }
+    v.col("root",ui.Box { h: .Fill, gap: 10.0, style: bg }) { mut v =>
+        v.row("top",line) { mut v =>
+            v.text("title",app_title(m.profile),title)
+            v.space()
+            if m.switching {
+                v.text("switching","모드 전환 중…",muted)
+            } else if m.state.server is .Some(_) {
+                v.col("mode",ui.Box { w: .Fixed { pt: 210.0 } }) { mut v =>
+                    ui.kit.switch(mut v,"streamer","스트리머 모드",!m.state.classic,.Action(94),m.theme)
+                }
+            }
+            ui.kit.button(mut v,"theme","테마: $mode",ui.kit.ButtonStyle {},m.theme,.Action(99))
+            ui.kit.button(mut v,"refresh","다시 연결",ui.kit.ButtonStyle {},m.theme,.Action(2))
+        }
+        v.text("status",if m.notice == "" { m.state.status } else { m.notice },muted)
+        v.scroll("scroll",ui.Box { h: .Fill }) { mut v =>
+            v.col("body",ui.Box { gap: 10.0 }) { mut v =>
+                v.col("mix",mixer) { mut v =>
+                    v.row("head",ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0,9.0) }) { mut v =>
+                        v.col("left",ui.Box { w: .Fixed { pt: CHANNEL_WIDTH } }) { mut v => v.text("tray","트레이 채널",muted) }
+                        v.col("primary",ui.Box {}) { mut v =>
+                            v.text("personal",if m.state.classic { "볼륨" } else { "Personal Mix" },muted)
+                        }
+                        if !m.state.classic {
+                            v.col("broadcast",ui.Box {}) { mut v => v.text("stream","Stream Mix",muted) }
+                        }
+                    }
+                    for row in 0..6 { channel_row(m,mut v,row,ink,t) }
+                }
+                v.col("devices",section) { mut v =>
+                    for row in 0..7 {
+                        if !m.state.classic && (row == 3 || row == 4) { continue }
+                        device_row(m,mut v,row,ink)
+                    }
+                }
+                v.col("settings",section) { mut v =>
+                    if m.profile == .Dev {
+                        ui.kit.switch(mut v,"devKeys","개발판에서 전역 단축키 및 미디어 키 사용",m.dev_hotkeys,.DevHotkeys,m.theme)
+                    }
+                    v.row("shortcut",line) { mut v =>
+                        if m.profile == .Production || (m.profile == .Dev && m.dev_hotkeys) {
+                            v.text("title","전환 단축키",ink)
+                            ui.kit.field(mut v,"field","전환 단축키",m.shortcut,m.theme,|move c| Msg.Edit(move c))
+                        } else {
+                            v.text("source",if m.profile == .Mock { "모의 장치만 제어합니다" } else { "실제 Sonar 장치를 제어합니다" },muted)
+                            v.space()
+                        }
+                        ui.kit.button(mut v,"switch",if m.state.classic { "전체 출력 전환" } else { "출력 전환" },ui.kit.ButtonStyle {},m.theme,.Action(93))
+                    }
+                    if m.profile != .Mock {
+                        v.row("flags",line) { mut v =>
+                            ui.kit.switch(mut v,"login","로그인 시 시작",m.startup,.Startup,m.theme)
+                            if m.profile == .Production || m.dev_hotkeys {
+                                ui.kit.switch(mut v,"media","미디어 키 사용",m.media,.Media,m.theme)
+                            }
+                            ui.kit.button(mut v,"save","설정 저장",ui.kit.ButtonStyle { kind: .Primary },m.theme,.Action(92))
+                        }
+                    }
+                }
+            }
+        }
+        v.row("footer",line) { mut v =>
+            if m.profile == .Production {
+                ui.kit.button(mut v,"update","업데이트 확인",ui.kit.ButtonStyle { kind: .Ghost },m.theme,.Action(96))
+            }
+            v.space()
+            ui.kit.button(mut v,"quit","종료",ui.kit.ButtonStyle { kind: .Ghost },m.theme,.Action(97))
+        }
+    }
+}

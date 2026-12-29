@@ -8,3 +8,5 @@ if ((Get-FileHash $archive).Hash -ne '99CE754484151E748BB0A02D67C5E2889C25BA56F1
 Expand-Archive -LiteralPath $archive -DestinationPath $root
 Join-Path $root 'bin' | Add-Content -LiteralPath $env:GITHUB_PATH
 'BLOOD_CPU=x86-64' | Add-Content -LiteralPath $env:GITHUB_ENV
+& "$root/bin/blood.exe" pkg fetch
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
