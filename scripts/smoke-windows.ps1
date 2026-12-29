@@ -65,6 +65,20 @@ function Invoke-Control([string]$Name) {
     $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Show-MixerControl([IntPtr]$Window, [string]$Name, [int]$Direction) {
+    $bounds = $panel.Current.BoundingRectangle
+    $center = ([int]($bounds.Top + $bounds.Height / 2) -shl 16) -bor [int]($bounds.Left + $bounds.Width / 2)
+    $footer = (Wait-Control '종료').Current.BoundingRectangle
+    $header = (Wait-Control '다시 연결').Current.BoundingRectangle
+    for ($i = 0; $i -lt 30; $i++) {
+        $rect = (Wait-Control $Name).Current.BoundingRectangle
+        if ($rect.Top -ge $header.Bottom + 45 -and $rect.Bottom -le $footer.Top - 10) { return }
+        $null = [SonarWindow]::SendMessageW($Window, 0x020A, (($Direction * 120) -shl 16), $center)
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Could not scroll to $Name ($rect) between $header and $footer"
+}
+
 function Set-Volume([IntPtr]$window, [string]$Name) {
     $slider = (Wait-Control $Name).Current.BoundingRectangle
     $point = [SonarWindow+Point]::new()
@@ -93,10 +107,10 @@ function Wait-ForWindow([Diagnostics.Process]$App, [bool]$Visible) {
         $App.Refresh()
         if ($App.HasExited) { throw "Blood application exited with $($App.ExitCode)" }
         if (($App.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible) {
-            # Blood exposes scrolled-out controls to UI Automation but cannot invoke them.
+            # Exercise scrolling even on large desktops.
             if ($Visible) {
                 $scale = [SonarWindow]::GetDpiForWindow($App.MainWindowHandle) / 96
-                if (![SonarWindow]::SetWindowPos($App.MainWindowHandle, 0, 0, 0, (760 * $scale), (960 * $scale), 0x16)) {
+                if (![SonarWindow]::SetWindowPos($App.MainWindowHandle, 0, 0, 0, (760 * $scale), (720 * $scale), 0x14)) {
                     throw 'Could not size the mixer for UI Automation'
                 }
             }
@@ -146,6 +160,7 @@ try {
     $null = Wait-Control 'Master 음소거 해제'
     Invoke-Control '테마: 시스템'
     $null = Wait-Control '테마: 어둡게'
+    Show-MixerControl $window '출력 전환' -1
     Invoke-Control '출력 전환'
     $file = Join-Path $settings.FullName 'settings.json'
     $speakers = [System.Windows.Automation.PropertyCondition]::new(
@@ -154,7 +169,12 @@ try {
         if ($panel.FindAll([System.Windows.Automation.TreeScope]::Descendants, $speakers).Count -eq 3) { break }
         Start-Sleep -Milliseconds 50
     }
-    if ($i -eq 100) { throw 'Output switch did not select Speakers' }
+    if ($i -eq 100) {
+        $requests = Get-Content (Join-Path $fixture.FullName 'requests.txt')
+        $button = (Wait-Control '출력 전환').Current.BoundingRectangle
+        throw "Output switch failed at $button in $($panel.Current.BoundingRectangle) after $requests"
+    }
+    Show-MixerControl $window 'Master' 1
     Invoke-Control 'Master'
     for ($i = 0; $i -lt 100; $i++) {
         $saved = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
