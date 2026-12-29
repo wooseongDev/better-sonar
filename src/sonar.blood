@@ -46,7 +46,7 @@ priv struct Level { percent: u64, muted: bool }
 
 priv fn level(mixer: std.json.Value, i: u64, mix: u64) -> Option<Level> {
     let source = if i == 0 { field(mixer, "masters") } else { field(field(mixer, "devices"), key(i)) }
-    let value = field(field(source, "stream"), route(mix))
+    let value = if mix == 2 { field(source,"classic") } else { field(field(source, "stream"), route(mix)) }
     let .Some(volume) = field(value, "volume").as_f64() else { return .None }
     let .Some(muted) = field(value, "muted").as_bool() else { return .None }
     if volume < 0.0 || volume > 1.0 { return .None }
@@ -55,6 +55,7 @@ priv fn level(mixer: std.json.Value, i: u64, mix: u64) -> Option<Level> {
 
 priv struct Device { id: str, name: str, input: bool }
 priv struct State {
+    classic: bool = false
     server: Option<Endpoint> = .None
     mixer: std.json.Value = .Null
     devices: Vec<Device> = []
@@ -74,27 +75,42 @@ priv fn devices(raw: std.json.Value) -> Vec<Device> {
     result
 }
 
-priv fn redirect(raw: std.json.Value, mix: u64) -> std.json.Value {
+priv fn route_id(classic: bool, mix: u64) -> str {
+    if !classic { return route(mix) }
+    match mix { 0 => "game", 1 => "chat", 2 => "mic", 3 => "media", 4 => "aux", _ => "render" }
+}
+
+priv fn route_title(classic: bool, mix: u64) -> str {
+    if mix == 2 { return "마이크 입력" }
+    if !classic { return if mix == 0 { "Personal Mix" } else { "Stream Mix" } }
+    match mix { 0 => "Game", 1 => "Chat", 3 => "Media", _ => "Aux" }
+}
+
+priv fn redirect(raw: std.json.Value, classic: bool, mix: u64) -> std.json.Value {
     for i in 0..raw.len() {
         let item = raw.at(i) ?? .Null
-        if string(item, "streamRedirectionId") == route(mix) { return item }
+        if string(item,if classic { "id" } else { "streamRedirectionId" }) == route_id(classic,mix) { return item }
     }
     .Null
 }
 
-priv fn current(state: State, mix: u64) -> str { string(redirect(state.routes, mix), "deviceId") }
-priv fn streaming(server: Endpoint) -> bool needs { Http } { get(server, "/mode").as_str().unwrap_or("") == "stream" }
+priv fn current(state: State, mix: u64) -> str { string(redirect(state.routes,state.classic,mix),"deviceId") }
+priv fn mode(classic: bool) -> str { if classic { "classic" } else { "stream" } }
+priv fn routes_path(classic: bool) -> str { if classic { "/classicRedirections" } else { "/streamRedirections" } }
+priv fn mixer_path(classic: bool) -> str { if classic { "/volumeSettings/classic" } else { "/volumeSettings/streamer" } }
 
 priv fn refresh(server: Endpoint) -> State needs { Http } {
-    if !streaming(server) { return State { status: "Sonar for Streamers 모드를 확인하세요" } }
-    let routes = get(server, "/streamRedirections")
-    if !flag(redirect(routes, 0), "isRunning") { return State { status: "Personal Mix 연결을 확인하세요" } }
+    let active = get(server,"/mode").as_str().unwrap_or("")
+    if active != "classic" && active != "stream" { return State { status: "Sonar 모드를 확인할 수 없습니다" } }
+    let classic = active == "classic"
+    let routes = get(server,routes_path(classic))
     State {
         server: .Some(server.clone())
+        classic
         routes
-        devices: devices(get(server, "/audioDevices"))
-        mixer: get(server, "/volumeSettings/streamer")
-        status: "Sonar for Streamers"
+        devices: devices(get(server,"/audioDevices"))
+        mixer: get(server,mixer_path(classic))
+        status: if classic { "일반 모드" } else { "Sonar for Streamers" }
     }
 }
 
@@ -112,39 +128,50 @@ priv fn encode_id(id: str) -> str {
     out.to_str() ?? ""
 }
 
-priv fn switch_device(server: Endpoint, mix: u64, id: str) -> bool needs { Http } {
-    if !streaming(server) || id == "" || id == "." || id == ".." { return false }
-    if mix > 2 { return false }
+priv fn switch_device(server: Endpoint, classic: bool, mix: u64, id: str) -> bool needs { Http } {
+    if id == "" || id == "." || id == ".." || mix > (if classic { 5 } else { 2 }) { return false }
     let found = false
     for d in devices(get(server, "/audioDevices")) {
         if d.id == id && d.input == (mix == 2) { found = true }
     }
     if !found { return false }
-    let before = get(server, "/streamRedirections")
-    for i in 0..3 { if redirect(before, i).is_null() { return false } }
-    let path = "/streamRedirections/${route(mix)}/deviceId/${encode_id(id)}"
-    if request(server, "PUT", path) is .None { return false }
+    let base = routes_path(classic)
+    let before = get(server,base)
+    let count = if classic { 5u64 } else { 3u64 }
+    for i in 0..count { if redirect(before,classic,i).is_null() { return false } }
+    let path = "$base/${route_id(classic,mix)}/deviceId/${encode_id(id)}"
+    if request(server,"PUT",path) is .None { return false }
     Http.sleep(180)
-    let after = get(server, "/streamRedirections")
-    for i in 0..3 {
-        if i == mix {
-            if string(redirect(after, i), "deviceId") != id { return false }
-        } else if redirect(after, i).encode() != redirect(before, i).encode() { return false }
+    let after = get(server,base)
+    for i in 0..count {
+        let changed = i == mix || (mix == 5 && i != 2)
+        let actual = string(redirect(after,classic,i),"deviceId")
+        if changed {
+            if actual != id { return false }
+        } else if actual != string(redirect(before,classic,i),"deviceId") { return false }
     }
     true
 }
 
-priv fn adjust(server: Endpoint, i: u64, action: str, value: u64) -> bool needs { Http } {
-    if i >= 6 || value > 100 || !streaming(server) { return false }
-    let .Some(old) = level(get(server, "/volumeSettings/streamer"), i, 0) else { return false }
+priv fn adjust(server: Endpoint, i: u64, mix: u64, action: str, value: u64) -> bool needs { Http } {
+    if i >= 6 || value > 100 || mix > 2 { return false }
+    let base = mixer_path(mix == 2)
+    let .Some(old) = level(get(server,base),i,mix) else { return false }
     let n = match action {
         "up" => if old.percent > 95 { 100 } else { old.percent + 5 }
         "down" => if old.percent < 5 { 0 } else { old.percent - 5 }
         _ => value
     }
-    let change = if action == "mute" { "isMuted/${!old.muted}" } else { "volume/${n.to_f64() / 100.0}" }
-    if request(server, "PUT", "/volumeSettings/streamer/monitoring/${key(i)}/$change") is .None { return false }
-    let .Some(after) = level(get(server, "/volumeSettings/streamer"), i, 0) else { return false }
+    let path = if mix == 2 {
+        let channel_id = if i == 0 { "Master" } else { key(i) }
+        let change = if action == "mute" { "Mute/${!old.muted}" } else { "Volume/${n.to_f64() / 100.0}" }
+        "$base/$channel_id/$change"
+    } else {
+        let change = if action == "mute" { "isMuted/${!old.muted}" } else { "volume/${n.to_f64() / 100.0}" }
+        "$base/${route(mix)}/${key(i)}/$change"
+    }
+    if request(server,"PUT",path) is .None { return false }
+    let .Some(after) = level(get(server,base),i,mix) else { return false }
     if action == "mute" { after.muted != old.muted } else { after.percent == n }
 }
 
@@ -155,4 +182,14 @@ test "chat and microphone levels stay isolated when another level is malformed" 
     assert level(raw, 5, 1) is .Some(mic) && mic.percent == 45 && mic.muted
     assert level(raw, 5, 0) is .None
     assert encode_id("a/b +") == "a%2Fb%20%2B"
+}
+
+test "classic, personal and broadcast levels stay independent" {
+    let raw = std.json.Value.parse(r#"{"masters":{"classic":{"volume":0.42,"muted":true},"stream":{"monitoring":{"volume":0.6,"muted":false},"streaming":{"volume":0.8,"muted":true}}}}"#) ?? .Null
+    assert level(raw,0,2) is .Some(c) && c.percent == 42 && c.muted
+    assert level(raw,0,0) is .Some(p) && p.percent == 60 && !p.muted
+    assert level(raw,0,1) is .Some(s) && s.percent == 80 && s.muted
+    let routes = std.json.Value.parse(r#"[{"id":"chat","deviceId":"headset"},{"id":"mic","deviceId":"usb"},{"id":"game","deviceId":"speakers"}]"#) ?? .Null
+    let state = State { classic: true, routes }
+    assert current(state,0) == "speakers" && current(state,1) == "headset" && current(state,2) == "usb"
 }

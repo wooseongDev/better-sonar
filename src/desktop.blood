@@ -1,25 +1,6 @@
 namespace sonar
 
-priv fn item(h: u64, id: u64) -> u64 needs { Win } { Win.item(h, id.to_i32()) }
-priv fn label(h: u64, id: u64, text: str) needs { Win } {
-    let _ = Win.text(item(h, id), wide(text).view_of())
-}
-priv fn control(h: u64, id: u64, cls: str, title: str, style: u32, x: i32, y: i32, w: i32, height: i32) needs { Win } {
-    let child = Win.create(0, wide(cls).view_of(), wide(title).view_of(), 0x50000000 | style, x,y,w,height,h,id,Win.module(0),0)
-    let _ = Win.send(child, 48, Win.font(17), 1)
-}
-priv fn caption(h: u64, id: u64, text: str, x: i32, y: i32, w: i32) needs { Win } {
-    control(h,id,"STATIC",text,0x200,x,y,w,26)
-}
-priv fn button(h: u64, id: u64, text: str, x: i32, y: i32, w: i32) needs { Win } {
-    control(h,id,"BUTTON",text,0x10000,x,y,w,26)
-}
-priv fn check(h: u64, id: u64, on: bool) needs { Win } {
-    let _ = Win.send(item(h,id),241,if on { 1 } else { 0 },0)
-}
-priv fn checked(h: u64, id: u64) -> bool needs { Win } { Win.send(item(h,id),240,0,0) == 1 }
-
-priv fn apply_theme(h: u64, theme: str) needs { Win } {
+priv fn resolve_theme(theme: str) -> ui.tokens.Theme needs { Win } {
     let light = 1u32
     let size = 4u32
     if theme == "system" {
@@ -27,95 +8,13 @@ priv fn apply_theme(h: u64, theme: str) needs { Win } {
         let _ = Win.reg_read(0xffffffff80000001,path.view_of(),wide("AppsUseLightTheme").view_of(),16,0,mut light,mut size)
     }
     let dark = theme == "dark" || (theme == "system" && light == 0)
-    let enabled: i32 = if dark { 1 } else { 0 }
-    let _ = Win.subclass(h,-21,enabled.to_u64())
-    let _ = Win.dark_title(h,20,mut enabled,4)
-    let style = wide(if dark { "DarkMode_Explorer" } else { "Explorer" })
-    for i in 1..100 {
-        let child = item(h,i)
-        if child != 0 { let _ = Win.style(child,style.view_of(),0) }
-    }
-    label(h,99,match theme { "dark" => "테마: 어둡게", "light" => "테마: 밝게", _ => "테마: 시스템" })
-    let _ = Win.redraw(h,0,0,133)
+    if dark { .Dark } else { .Light }
 }
 
-priv fn build_ui(h: u64, s: Settings) needs { Win } {
-    caption(h,1,"Sonar 연결 중...",18,10,368)
-    button(h,99,"",392,10,118)
-    button(h,2,"다시 연결",520,10,116)
-    caption(h,3,"트레이 채널",18,45,110)
-    caption(h,4,"Personal Mix",156,45,210)
-    caption(h,5,"Stream (읽기 전용)",505,45,144)
-    for i in 0..6 {
-        let y = 76 + i.to_i32() * 37
-        control(h,10+i,"BUTTON",channel(s.order[i]),2,18,y,86,28)
-        if i > 0 { button(h,20+i,"↑",106,y,34) }
-        control(h,30+i,"msctls_trackbar32","",16,150,y,210,28)
-        let _ = Win.send(item(h,30+i),1030,1,6553600)
-        caption(h,40+i,"",365,y,54)
-        button(h,50+i,"음소거",418,y,74)
-        caption(h,60+i,"",510,y,128)
-    }
-    for i in 0..5 {
-        let y = 306 + i.to_i32() * 32
-        let title = match i { 0 => "Personal Mix", 1 => "Stream Mix", 2 => "마이크 입력", 3 => "빠른 전환 1", _ => "빠른 전환 2" }
-        caption(h,70+i,title,18,y,115)
-        control(h,80+i,"COMBOBOX","",0x210003,150,y,486,260)
-    }
-    caption(h,90,"전환 단축키",18,474,115)
-    control(h,91,"EDIT",s.shortcut,0x810080,150,474,188,26)
-    button(h,92,"설정 저장",353,474,126)
-    button(h,93,"출력 전환",490,474,146)
-    control(h,94,"BUTTON","로그인 시 시작",3,18,516,146,26)
-    control(h,95,"BUTTON","미디어 키 사용",3,172,516,146,26)
-    check(h,94,s.startup)
-    check(h,95,s.media)
-    button(h,96,"업데이트 확인",353,516,126)
-    button(h,97,"종료",490,516,146)
-}
-
-priv fn render(h: u64, state: State, s: Settings) needs { Win } {
-    label(h,1,state.status)
-    for row in 0..6 {
-        let i = s.order[row]
-        label(h,10+row,channel(i))
-        check(h,10+row,s.visible[i])
-        let slider = item(h,30+row)
-        let personal = level(state.mixer,i,0)
-        let enabled: i32 = if personal is .Some(_) { 1 } else { 0 }
-        let _ = Win.enable(slider,enabled)
-        let _ = Win.enable(item(h,50+row),enabled)
-        if personal is .Some(p) {
-            if Win.capture() != slider { let _ = Win.send(slider,1029,1,p.percent) }
-            label(h,40+row,"${p.percent}%")
-            label(h,50+row,if p.muted { "해제" } else { "음소거" })
-        } else { label(h,40+row,"-") }
-        let stream = match level(state.mixer,i,1) {
-            .Some(v) => if v.muted { "음소거" } else { "${v.percent}%" }
-            .None => "-"
-        }
-        label(h,60+row,stream)
-    }
-    let selected_ids = [current(state,0),current(state,1),current(state,2),s.first.clone(),s.second.clone()]
-    for i in 0..5 {
-        let box = item(h,80+i)
-        if Win.send(box,343,0,0) != 0 { continue }
-        let _ = Win.send(box,331,0,0)
-        let selected = selected_ids[i]
-        if i >= 3 { let _ = Win.add(box,323,0,wide("선택 안 함").view_of()) }
-        for j in 0..state.devices.len() {
-            let d = state.devices[j]
-            if d.input != (i == 2) { continue }
-            let index = Win.add(box,323,0,wide(d.name).view_of())
-            let _ = Win.send(box,337,index,j+1)
-            if selected == d.id { let _ = Win.send(box,334,index,0) }
-        }
-    }
-}
-
-priv fn register(h: u64, s: Settings) -> bool needs { Win } {
-    let .Some((mods,vk)) = shortcut(s.shortcut) else { return false }
+priv fn register(h: u64, profile: Profile, s: Settings) -> bool needs { Win } {
     for i in 1..5 { let _ = Win.unregister(h,i.to_i32()) }
+    if !global_keys(profile,s) { return true }
+    let .Some((mods,vk)) = shortcut(s.shortcut) else { return false }
     let ok = Win.hotkey(h,1,mods,vk) != 0
     if s.media {
         for i in 0..3 {
@@ -137,18 +36,13 @@ priv fn autostart(path: str, installed: bool, enabled: bool) -> bool needs { Win
     Win.reg_set(root,key.view_of(),name.view_of(),1,data.view_of(),(data.len()*2).to_u32()) == 0
 }
 
-priv fn open_window(h: u64) needs { Win } {
-    let _ = Win.show(h,9)
-    let _ = Win.foreground(h)
-}
-
 priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs { Win } {
     let menu = Win.menu()
     defer { let _ = Win.destroy_menu(menu) }
     if mixer {
         for i in s.order {
             if !s.visible[i] { continue }
-            if level(state.mixer,i,0) is .Some(v) {
+            if level(state.mixer,i,if state.classic { 2 } else { 0 }) is .Some(v) {
                 let sub = Win.menu()
                 let _ = Win.append(sub,if v.muted { 8 } else { 0 },200+i,wide("음소거").view_of())
                 let _ = Win.append(sub,0,210+i,wide("+5%").view_of())
@@ -157,20 +51,20 @@ priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs {
             }
         }
     } else {
-        for i in 0..3 {
+        for i in 0..(if state.classic { 5u64 } else { 3u64 }) {
             let sub = Win.menu()
-            let title = match i { 0 => "Personal Mix", 1 => "Stream Mix", _ => "마이크 입력" }
+            let title = route_title(state.classic,i)
             for j in 0..state.devices.len() {
                 let d = state.devices[j]
                 if d.input == (i == 2) {
-                    let _ = Win.append(sub,if d.id == current(state,i) { 8 } else { 0 },1000+j*3+i,wide(d.name.replace("&","&&")).view_of())
+                    let _ = Win.append(sub,if d.id == current(state,i) { 8 } else { 0 },1000+j*5+i,wide(d.name.replace("&","&&")).view_of())
                 }
             }
             let _ = Win.append(menu,16,sub,wide(title).view_of())
         }
     }
     let _ = Win.append(menu,0,98,wide("믹서 열기").view_of())
-    let _ = Win.append(menu,0,93,wide("출력 전환").view_of())
+    let _ = Win.append(menu,0,93,wide(if state.classic { "전체 출력 전환" } else { "출력 전환" }).view_of())
     let _ = Win.append(menu,0,97,wide("종료").view_of())
     let point = 0u64
     let _ = Win.cursor(mut point)
@@ -178,4 +72,18 @@ priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs {
     let result = Win.popup(menu,258,point.to_i32(),(point >> 32).to_i32(),0,h,0)
     let _ = Win.post(h,0,0,0)
     result.to_u64()
+}
+
+priv fn tray_icon(profile: Profile) -> u64 needs { Win } {
+    if profile == .Production { return Win.icon(Win.module(0),1) }
+    let color = if profile == .Dev { 0xff155bcbu32 } else { 0xff7341c4u32 }
+    let glyph = if profile == .Dev { [30u32,17,17,17,17,17,30] } else { [17u32,27,21,21,17,17,17] }
+    let pixels = Vec.filled<u32>(256,color)
+    for y in 0..14 {
+        for x in 0..10 {
+            if (glyph[y/2] & (16u32 >> (x/2).to_u32())) != 0 { pixels[(y+1)*16+x+3] = 0xffffffff }
+        }
+    }
+    let mask = Vec.filled<u8>(32,0)
+    Win.create_icon(Win.module(0),16,16,1,32,mask.view_of(),pixels.view_of())
 }

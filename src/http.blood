@@ -1,6 +1,6 @@
 namespace sonar
 
-priv extern service Http {
+extern service Http {
     fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
     fn timeout(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
     fn connect(h: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"

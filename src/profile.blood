@@ -1,0 +1,47 @@
+namespace sonar
+
+@derive(Copy, Eq)
+enum Profile { Production, Dev, Mock }
+
+priv fn app_title(profile: Profile) -> str {
+    match profile { .Production => "Better Sonar", .Dev => "Better Sonar Dev", .Mock => "Better Sonar Mock" }
+}
+
+priv fn settings_folder(profile: Profile, appdata: str) -> str {
+    let suffix = match profile { .Production => "", .Dev => ".dev", .Mock => ".mock" }
+    "$appdata/dev.wooseong.better-sonar$suffix"
+}
+
+priv fn instance_name(profile: Profile) -> str {
+    match profile {
+        .Production => r#"Local\BetterSonar.Instance"#
+        .Dev => r#"Local\BetterSonar.Dev.Instance"#
+        .Mock => r#"Local\BetterSonar.Mock.Instance"#
+    }
+}
+
+priv fn global_keys(profile: Profile, s: Settings) -> bool {
+    profile == .Production || (profile == .Dev && s.dev_hotkeys)
+}
+
+priv fn server_root(profile: Profile, programdata: str, fixture: str) -> Option<str> {
+    if profile != .Mock { return .Some(programdata.clone()) }
+    if fixture == "" { return .None }
+    .Some(fixture.clone())
+}
+
+test "profiles isolate settings, tray ownership and shortcuts even with legacy settings" {
+    let s = settings(std.json.Value.parse(r#"{"mediaKeysEnabled":true,"autostart":true}"#) ?? .Null)
+    assert global_keys(.Production,s) && !global_keys(.Dev,s) && !global_keys(.Mock,s)
+    s.dev_hotkeys = true
+    let saved = settings(std.json.Value.parse(serialize(s)) ?? .Null)
+    assert global_keys(.Dev,saved) && !global_keys(.Mock,saved)
+    assert instance_name(.Production) == r#"Local\BetterSonar.Instance"#
+    assert instance_name(.Dev) != instance_name(.Production) && instance_name(.Dev) != instance_name(.Mock)
+    assert settings_folder(.Production,"user") == "user/dev.wooseong.better-sonar"
+    assert settings_folder(.Dev,"user") == "user/dev.wooseong.better-sonar.dev"
+    assert settings_folder(.Mock,"user") == "user/dev.wooseong.better-sonar.mock"
+    assert server_root(.Mock,"live","") is .None
+    assert server_root(.Mock,"live","fixture") is .Some(mock) && mock == "fixture"
+    assert server_root(.Production,"live","fixture") is .Some(prod) && prod == "live"
+}
