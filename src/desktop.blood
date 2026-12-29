@@ -81,7 +81,7 @@ priv fn render(h: u64, state: State, s: Settings) needs { Win } {
         label(h,10+row,channel(i))
         check(h,10+row,s.visible[i])
         let slider = item(h,30+row)
-        let personal = level(state.mixer,i,0)
+        let personal = level(state.mixer,i,if state.classic { 2 } else { 0 })
         let enabled: i32 = if personal is .Some(_) { 1 } else { 0 }
         let _ = Win.enable(slider,enabled)
         let _ = Win.enable(item(h,50+row),enabled)
@@ -148,7 +148,7 @@ priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs {
     if mixer {
         for i in s.order {
             if !s.visible[i] { continue }
-            if level(state.mixer,i,0) is .Some(v) {
+            if level(state.mixer,i,if state.classic { 2 } else { 0 }) is .Some(v) {
                 let sub = Win.menu()
                 let _ = Win.append(sub,if v.muted { 8 } else { 0 },200+i,wide("음소거").view_of())
                 let _ = Win.append(sub,0,210+i,wide("+5%").view_of())
@@ -157,20 +157,20 @@ priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs {
             }
         }
     } else {
-        for i in 0..3 {
+        for i in 0..(if state.classic { 5u64 } else { 3u64 }) {
             let sub = Win.menu()
-            let title = match i { 0 => "Personal Mix", 1 => "Stream Mix", _ => "마이크 입력" }
+            let title = route_title(state.classic,i)
             for j in 0..state.devices.len() {
                 let d = state.devices[j]
                 if d.input == (i == 2) {
-                    let _ = Win.append(sub,if d.id == current(state,i) { 8 } else { 0 },1000+j*3+i,wide(d.name.replace("&","&&")).view_of())
+                    let _ = Win.append(sub,if d.id == current(state,i) { 8 } else { 0 },1000+j*5+i,wide(d.name.replace("&","&&")).view_of())
                 }
             }
             let _ = Win.append(menu,16,sub,wide(title).view_of())
         }
     }
     let _ = Win.append(menu,0,98,wide("믹서 열기").view_of())
-    let _ = Win.append(menu,0,93,wide("출력 전환").view_of())
+    let _ = Win.append(menu,0,93,wide(if state.classic { "전체 출력 전환" } else { "출력 전환" }).view_of())
     let _ = Win.append(menu,0,97,wide("종료").view_of())
     let point = 0u64
     let _ = Win.cursor(mut point)

@@ -8,21 +8,35 @@ priv fn load_state(root: str) -> State needs { Http, std.sys.Fs } {
 
 priv fn change(state: State, s: Settings, id: u64, value: u64) -> bool needs { Http } {
     let .Some(server) = state.server else { return false }
+    if get(server,"/mode").as_str().unwrap_or("") != mode(state.classic) { return false }
+    if id == 94 {
+        let target = mode(!state.classic)
+        if request(server,"PUT","/mode/$target") is .None { return false }
+        for _ in 0..10 {
+            if get(server,"/mode").as_str().unwrap_or("") == target { return true }
+            Http.sleep(150)
+        }
+        return false
+    }
     if id == 93 {
         if s.first == "" || s.second == "" || s.first == s.second { return false }
-        return switch_device(server,0,if current(state,0) == s.first { s.second } else { s.first })
+        return switch_device(server,state.classic,if state.classic { 5 } else { 0 },if current(state,0) == s.first { s.second } else { s.first })
     }
     if id >= 1000 {
-        let index = (id-1000)/3
+        let index = (id-1000)/5
         if index >= state.devices.len() { return false }
-        return switch_device(server,(id-1000)%3,state.devices[index].id)
+        return switch_device(server,state.classic,(id-1000)%5,state.devices[index].id)
     }
     if id >= 200 && id < 226 {
         let action = if id < 210 { "mute" } else if id < 220 { "up" } else { "down" }
-        return adjust(server,id%10,action,0)
+        return adjust(server,id%10,if state.classic { 2 } else { 0 },action,0)
     }
-    if id >= 30 && id < 36 { return adjust(server,s.order[id-30],"volume",value) }
-    if id >= 50 && id < 56 { return adjust(server,s.order[id-50],"mute",0) }
+    if (id >= 30 && id < 42) || (id >= 50 && id < 62) {
+        let slot = if id < 50 { id-30 } else { id-50 }
+        if state.classic && slot >= 6 { return false }
+        let mix = if state.classic { 2 } else { slot/6 }
+        return adjust(server,s.order[slot%6],mix,if id < 50 { "volume" } else { "mute" },value)
+    }
     false
 }
 
@@ -145,7 +159,7 @@ priv fn run() needs { Win, Http, std.sys.Env, std.sys.Fs } {
                     continue
                 }
                 if selection == 0 { continue }
-                id = 1000+(selection-1)*3+(id-80)
+                id = 1000+(selection-1)*5+(id-80)
             } else if (wp >> 16) != 0 { continue }
         } else {
             let _ = Win.translate(data.view_of())
