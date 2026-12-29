@@ -1,6 +1,6 @@
 namespace sonar
 
-priv const VERSION: str = "0.0.11"
+priv const VERSION: str = "0.0.12"
 priv const PUBLIC_KEY: str = "RWTsNp6m5viKKG7f+6d7IZjb1FQylG6AOdr5wH4DNT0uB2iyu9zAjSXC"
 
 priv fn decode(text: str) -> Vec<u8> {
