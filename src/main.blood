@@ -40,13 +40,21 @@ priv fn change(state: State, s: Settings, id: u64, value: u64) -> bool needs { H
     false
 }
 
+priv fn executable_dir(exe: str) -> str {
+    std.path.parent(exe.replace("\\","/")) ?? ""
+}
+
+test "installation marker is resolved beside the Windows executable" {
+    assert executable_dir(r#"C:\Program Files\Better Sonar\better-sonar.exe"#) == "C:/Program Files/Better Sonar"
+}
+
 fn run(requested: Option<Profile>) needs { ui.WindowHost, Win, Http, std.sys.Env, std.sys.Fs } {
     let hidden = std.sys.Env.arg(0).unwrap_or("") == "--autostart"
     let path = Vec.filled<u16>(32768,0)
     let len = Win.path(0,mut path.view_of_mut(),32768)
     path.truncate(len.to_u64())
     let exe = std.utf16.utf16_to_utf8_lossy(path.view_of())
-    let dir = std.path.parent(exe) ?? ""
+    let dir = executable_dir(exe)
     let profile = requested.unwrap_or(if std.sys.Fs.exists("$dir/installer-kind") ?? false { .Production } else { .Dev })
     let installed = profile == .Production
     let .Some(appdata) = std.sys.Env.var("APPDATA") else { return }
