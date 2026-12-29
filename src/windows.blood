@@ -1,0 +1,118 @@
+namespace sonar
+
+@derive(Copy) @repr(C) priv struct Proc { priv tag: u8 }
+
+priv const TRAY: u32 = 32769
+priv const REOPEN: u32 = 32771
+priv const JOB_DONE: u32 = 32772
+priv const COMMAND: u32 = 33043
+priv const SCROLL: u32 = 33046
+priv const WM_TIMER: u32 = 275
+priv const WM_HOTKEY: u32 = 786
+
+priv extern service Win {
+    @c_symbol("sonar_proc")
+    fn callback() -> std.ffi.CFn<Proc>
+    @c_symbol("sonar_worker")
+    fn worker_address() -> std.ffi.CFn<Proc>
+    fn queue(callback: u64, handle: u64, flags: u32) -> i32 = "QueueUserWorkItem"
+    fn create(ex: u32, @ptr cls: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, id: u64, instance: u64, arg: u64) -> u64 = "CreateWindowExW"
+    fn capture() -> u64 = "GetCapture"
+    fn init() = "InitCommonControls"
+    fn item(hwnd: u64, id: i32) -> u64 = "GetDlgItem"
+    fn control_id(hwnd: u64) -> i32 = "GetDlgCtrlID"
+    fn send(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 = "SendMessageW"
+    fn add(hwnd: u64, msg: u32, wp: u64, @ptr lp: [u16]) -> u64 = "SendMessageW"
+    fn text(hwnd: u64, @ptr title: [u16]) -> i32 = "SetWindowTextW"
+    fn read(hwnd: u64, @ptr mut buf: [u16], size: i32) -> i32 = "GetWindowTextW"
+    fn enable(hwnd: u64, enabled: i32) -> i32 = "EnableWindow"
+    fn font(id: i32) -> u64 = "GetStockObject"
+    fn double_click() -> u32 = "GetDoubleClickTime"
+    fn stop_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
+    fn user_data(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn rect(hwnd: u64, @ptr mut data: [i32]) -> i32 = "GetClientRect"
+    fn fill(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect"
+    fn background(dc: u64, rgb: u32) -> u32 = "SetBkColor"
+    fn foreground_color(dc: u64, rgb: u32) -> u32 = "SetTextColor"
+    fn brush_color(dc: u64, rgb: u32) -> u32 = "SetDCBrushColor"
+    fn redraw(hwnd: u64, rect: u64, area: u64, flags: u32) -> i32 = "RedrawWindow"
+    fn style(hwnd: u64, @ptr theme: [u16], list: u64) -> i32 = "SetWindowTheme"
+    fn dark_title(hwnd: u64, key: u32, mut value: i32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn reg_read(root: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut data: u32, mut size: u32) -> i32 = "RegGetValueW"
+    fn register_message(@ptr text: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn timer(hwnd: u64, id: u64, ms: u32, cb: u64) -> u64 = "SetTimer"
+    fn icon(instance: u64, id: u64) -> u64 = "LoadIconW"
+    fn notify(action: u32, @ptr data: [u64]) -> i32 = "Shell_NotifyIconW"
+    fn foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
+    fn popup(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> u32 = "TrackPopupMenu"
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn cursor(mut point: u64) -> i32 = "GetCursorPos"
+    fn hotkey(hwnd: u64, id: i32, mods: u32, key: u32) -> i32 = "RegisterHotKey"
+    fn unregister(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    fn mutex(attrs: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn last_error() -> u32 = "GetLastError"
+    fn find(@ptr cls: [u16], @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn path(module: u64, @ptr mut name: [u16], len: u32) -> u32 = "GetModuleFileNameW"
+    fn message(hwnd: u64, @ptr text: [u16], @ptr title: [u16], style: u32) -> i32 = "MessageBoxW"
+    fn launch(hwnd: u64, op: u64, @ptr url: [u16], @ptr args: [u16], folder: u64, mode: i32) -> u64 = "ShellExecuteW"
+    fn reg_set(root: u64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], len: u32) -> i32 = "RegSetKeyValueW"
+    fn reg_delete(root: u64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn subclass(hwnd: u64, index: i32, proc: u64) -> u64 = "SetWindowLongPtrW"
+    fn default_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 = "DefWindowProcW"
+    fn show(hwnd: u64, mode: i32) -> i32 = "ShowWindow"
+    fn post(hwnd: u64, msg: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    fn get(@ptr mut data: [u64], hwnd: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn translate(@ptr data: [u64]) -> i32 = "TranslateMessage"
+    fn dispatch(@ptr data: [u64]) -> u64 = "DispatchMessageW"
+}
+
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+@c_fn("sonar_proc")
+pub fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 {
+    provide { Win } {
+        if msg == 20 || (msg >= 306 && msg <= 312) {
+            let dark = Win.user_data(hwnd,-21) == 1
+            let bg: u32 = if dark { 0x272321 } else { 0xf7f7f6 }
+            let brush = Win.font(18)
+            let _ = Win.brush_color(wp,bg)
+            if msg == 20 {
+                let bounds = Vec.filled<i32>(4,0)
+                let _ = Win.rect(hwnd,mut bounds.view_of_mut())
+                let _ = Win.fill(wp,bounds.view_of(),brush)
+                return 1
+            }
+            let id = Win.control_id(lp)
+            let accent = id >= 1 && id <= 5
+            let fg: u32 = if dark {
+                if accent { 0xc8db73 } else { 0xf7f7f7 }
+            } else { if accent { 0x687908 } else { 0x282422 } }
+            let _ = Win.background(wp,bg)
+            let _ = Win.foreground_color(wp,fg)
+            return brush
+        }
+        if msg == 16 {
+            let _ = Win.show(hwnd, 0)
+            return 0
+        }
+        if msg == 276 && (wp & 65535) == 8 {
+            let id = Win.control_id(lp)
+            if id >= 30 && id < 36 {
+                let _ = Win.post(hwnd,SCROLL,id.to_u64(),Win.send(lp,1024,0,0))
+            }
+            return 0
+        }
+        if msg >= 49152 && msg == Win.register_message(wide("TaskbarCreated").view_of()) {
+            let _ = Win.post(hwnd,msg,0,0)
+            return 0
+        }
+        if msg == TRAY || msg == 273 {
+            let _ = Win.post(hwnd,if msg == TRAY { TRAY } else { COMMAND },wp,lp)
+            return 0
+        }
+        Win.default_proc(hwnd, msg, wp, lp)
+    }
+}

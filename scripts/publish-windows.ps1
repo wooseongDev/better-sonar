@@ -3,8 +3,8 @@ param([Parameter(Mandatory)][string]$Tag, [string]$Directory = 'target/release/b
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'Cargo.toml') | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches[0].Groups[1].Value
-if ($Tag -cne "v$version") { throw "Tag '$Tag' must match Cargo.toml version '$version'" }
+$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'package.blood') | Select-String '^\s*version: "(\d+\.\d+\.\d+)"\s*$').Matches[0].Groups[1].Value
+if ($Tag -cne "v$version") { throw "Tag '$Tag' must match package.blood version '$version'" }
 $repo = $env:GITHUB_REPOSITORY
 if (-not $repo) { throw 'GITHUB_REPOSITORY is required' }
 $nsis = Get-Item -LiteralPath (Join-Path $Directory "Better.Sonar_${version}_x64-setup.exe")
@@ -13,8 +13,7 @@ $notesJson = gh api --method POST "repos/$repo/releases/generate-notes" -f "tag_
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate release notes' }
 $notes = ($notesJson | ConvertFrom-Json).body
 
-cargo run --locked --manifest-path (Join-Path $repoRoot 'Cargo.toml') -p better-sonar-sign -- (Join-Path $PSScriptRoot 'windows/updater.pub') $version $nsis.FullName $msi.FullName
-if ($LASTEXITCODE -ne 0) { throw 'Could not sign the installers' }
+& "$PSScriptRoot/windows/sign.ps1" -Version $version -Installers @($nsis.FullName, $msi.FullName)
 $prefix = "https://github.com/$repo/releases/download/$Tag"
 $nsisAsset = @{ url = "$prefix/$($nsis.Name)"; signature = (Get-Content "$($nsis.FullName).sig" -Raw).Trim() }
 $msiAsset = @{ url = "$prefix/$($msi.Name)"; signature = (Get-Content "$($msi.FullName).sig" -Raw).Trim() }

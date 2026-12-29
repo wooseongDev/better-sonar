@@ -1,0 +1,121 @@
+namespace sonar
+
+priv struct Settings {
+    first: str = ""
+    second: str = ""
+    shortcut: str = "Ctrl+Alt+F9"
+    startup: bool = false
+    media: bool = true
+    theme: str = "system"
+    order: Vec<u64> = [0,1,2,3,4,5]
+    visible: Vec<bool> = [true,true,true,true,false,false]
+}
+
+priv fn settings(raw: std.json.Value) -> Settings {
+    let s = Settings {
+        first: string(raw, "headsetDeviceId")
+        second: string(raw, "speakerDeviceId")
+        shortcut: field(raw, "shortcut").as_str().unwrap_or("Ctrl+Alt+F9")
+        startup: flag(raw, "autostart")
+        media: field(raw, "mediaKeysEnabled").as_bool().unwrap_or(true)
+        theme: field(raw, "theme").as_str().unwrap_or("system")
+    }
+    let layout = field(raw, "layout")
+    let names = field(layout, "order")
+    let flags = field(layout, "visible")
+    if names.len() != 6 || flags.len() != 6 { return s }
+    let order = Vec.new<u64>()
+    let visible = Vec.new<bool>()
+    for i in 0..6 {
+        let name = (names.at(i) ?? .Null).as_str().unwrap_or("")
+        for j in 0..6 {
+            if channel(j) == name {
+                for prev in order { if prev == j { return s } }
+                order.push(j)
+            }
+        }
+        let .Some(v) = (flags.at(i) ?? .Null).as_bool() else { return s }
+        visible.push(v)
+    }
+    if order.len() == 6 {
+        s.order = order
+        s.visible = visible
+    }
+    s
+}
+
+priv fn quote(s: str) -> str { std.json.Value.Str(s.clone()).encode() }
+priv fn optional(s: str) -> str { if s == "" { "null" } else { quote(s) } }
+
+priv fn serialize(s: Settings) -> str {
+    let order = ""
+    let visible = ""
+    for i in 0..6 {
+        let sep = if i == 0 { "" } else { "," }
+        order = "$order$sep${quote(channel(s.order[i]))}"
+        visible = "$visible$sep${s.visible[i]}"
+    }
+    "{\"headsetDeviceId\":${optional(s.first)},\"speakerDeviceId\":${optional(s.second)},\"shortcut\":${quote(s.shortcut)},\"autostart\":${s.startup},\"mediaKeysEnabled\":${s.media},\"theme\":${quote(s.theme)},\"layout\":{\"order\":[$order],\"visible\":[$visible]}}"
+}
+
+priv fn save(folder: str, s: Settings) -> bool needs { std.sys.Fs } {
+    if folder == "" { return false }
+    let bytes = Vec.new<u8>()
+    bytes.push_str(serialize(s))
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/settings.json", bytes.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn shortcut(text: str) -> Option<(u32,u32)> {
+    let mods = 0u32
+    let keycode = 0u32
+    for part in text.upper().split("+") {
+        if keycode != 0 { return .None }
+        let name = part.trim()
+        match name {
+            "CTRL" | "CONTROL" => mods = mods | 2
+            "ALT" => mods = mods | 1
+            "SHIFT" => mods = mods | 4
+            "WIN" | "SUPER" | "META" => mods = mods | 8
+            "SPACE" => keycode = 32
+            "TAB" => keycode = 9
+            "ENTER" => keycode = 13
+            "HOME" => keycode = 36
+            "END" => keycode = 35
+            "PAGEUP" => keycode = 33
+            "PAGEDOWN" => keycode = 34
+            "ARROWLEFT" | "LEFT" => keycode = 37
+            "ARROWUP" | "UP" => keycode = 38
+            "ARROWRIGHT" | "RIGHT" => keycode = 39
+            "ARROWDOWN" | "DOWN" => keycode = 40
+            "INSERT" => keycode = 45
+            "DELETE" => keycode = 46
+            _ => {
+                let name = name.strip_prefix("KEY") ?? (name.strip_prefix("DIGIT") ?? name.clone())
+                if name.len() == 1 {
+                    let b = name.byte(0)
+                    if (b >= 65 && b <= 90) || (b >= 48 && b <= 57) { keycode = b.to_u32() }
+                } else {
+                    let n = std.num.parse_u64(name.strip_prefix("F") ?? "") ?? 0
+                    if n >= 1 && n <= 24 { keycode = 111 + n.to_u32() }
+                }
+                if keycode == 0 { return .None }
+            }
+        }
+    }
+    if keycode == 0 { return .None }
+    .Some((mods | 0x4000, keycode))
+}
+
+test "existing settings round trip without resetting layout or escaped device IDs" {
+    let s = Settings { first: "장치\\a\"b", startup: true, media: false, order: [1,0,2,3,4,5] }
+    let parsed = settings(std.json.Value.parse(serialize(s)) ?? .Null)
+    assert parsed.first == s.first && parsed.order[0] == 1 && parsed.startup && !parsed.media
+    let invalid = settings(std.json.Value.parse(serialize(s).replace("Master", "Game")) ?? .Null)
+    assert invalid.order[0] == 0 && invalid.first == s.first
+    assert shortcut("Ctrl+Alt+F9") is .Some(pair) && pair == (16387u32,120u32)
+    assert shortcut("AudioVolumeUp") is .None
+}

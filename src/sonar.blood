@@ -1,0 +1,158 @@
+namespace sonar
+
+priv fn field(obj: std.json.Value, key: str) -> std.json.Value { obj.get(key) ?? .Null }
+priv fn string(obj: std.json.Value, key: str) -> str { field(obj, key).as_str().unwrap_or("") }
+priv fn flag(obj: std.json.Value, key: str) -> bool { field(obj, key).as_bool().unwrap_or(false) }
+
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    std.json.Value.parse_bytes(raw.view_of()) ?? .Null
+}
+
+priv fn get(server: Endpoint, path: str) -> std.json.Value needs { Http } {
+    std.json.Value.parse(request(server, "GET", path).unwrap_or("")) ?? .Null
+}
+
+priv fn discover(root: str, mut status: str) -> Option<Endpoint> needs { Http, std.sys.Fs } {
+    status = "SteelSeries GG가 실행 중이 아닙니다"
+    let props = read_json("$root/SteelSeries/GG/coreProps.json")
+    if props.is_null() { props = read_json("$root/SteelSeries/SteelSeries Engine 3/coreProps.json") }
+    let .Some(gg) = endpoint(string(props, "ggEncryptedAddress"), true) else { return .None }
+    let app = field(field(get(gg, "/subApps"), "subApps"), "sonar")
+    if app.is_null() { return .None }
+    if !flag(app, "isEnabled") {
+        status = "SteelSeries GG 설정에서 Sonar를 켜세요"
+        return .None
+    }
+    status = "Sonar 연결 중..."
+    if !flag(app, "isReady") || !flag(app, "isRunning") { return .None }
+    endpoint(string(field(app, "metadata"), "webServerAddress"), false)
+}
+
+priv fn channel(i: u64) -> str {
+    match i { 0 => "Master", 1 => "Game", 2 => "Chat", 3 => "Media", 4 => "Aux", _ => "Mic" }
+}
+
+priv fn key(i: u64) -> str {
+    match i { 0 => "master", 1 => "game", 2 => "chatRender", 3 => "media", 4 => "aux", _ => "chatCapture" }
+}
+
+priv fn route(i: u64) -> str {
+    match i { 0 => "monitoring", 1 => "streaming", _ => "mic" }
+}
+
+@derive(Copy)
+priv struct Level { percent: u64, muted: bool }
+
+priv fn level(mixer: std.json.Value, i: u64, mix: u64) -> Option<Level> {
+    let source = if i == 0 { field(mixer, "masters") } else { field(field(mixer, "devices"), key(i)) }
+    let value = field(field(source, "stream"), route(mix))
+    let .Some(volume) = field(value, "volume").as_f64() else { return .None }
+    let .Some(muted) = field(value, "muted").as_bool() else { return .None }
+    if volume < 0.0 || volume > 1.0 { return .None }
+    .Some(Level { percent: (volume * 100.0).round().to_u64(), muted })
+}
+
+priv struct Device { id: str, name: str, input: bool }
+priv struct State {
+    server: Option<Endpoint> = .None
+    mixer: std.json.Value = .Null
+    devices: Vec<Device> = []
+    routes: std.json.Value = .Null
+    status: str = "Sonar 연결 중..."
+}
+
+priv fn devices(raw: std.json.Value) -> Vec<Device> {
+    let result = Vec.new<Device>()
+    for i in 0..raw.len() {
+        let d = raw.at(i) ?? .Null
+        let flow = string(d, "dataFlow")
+        if string(d, "role") == "none" && string(d, "state") == "active" && field(d, "isVad").as_bool() is .Some(false) && (flow == "render" || flow == "capture") && string(d, "id") != "" {
+            result.push(Device { id: string(d, "id"), name: string(d, "friendlyName"), input: flow == "capture" })
+        }
+    }
+    result
+}
+
+priv fn redirect(raw: std.json.Value, mix: u64) -> std.json.Value {
+    for i in 0..raw.len() {
+        let item = raw.at(i) ?? .Null
+        if string(item, "streamRedirectionId") == route(mix) { return item }
+    }
+    .Null
+}
+
+priv fn current(state: State, mix: u64) -> str { string(redirect(state.routes, mix), "deviceId") }
+priv fn streaming(server: Endpoint) -> bool needs { Http } { get(server, "/mode").as_str().unwrap_or("") == "stream" }
+
+priv fn refresh(server: Endpoint) -> State needs { Http } {
+    if !streaming(server) { return State { status: "Sonar for Streamers 모드를 확인하세요" } }
+    let routes = get(server, "/streamRedirections")
+    if !flag(redirect(routes, 0), "isRunning") { return State { status: "Personal Mix 연결을 확인하세요" } }
+    State {
+        server: .Some(server.clone())
+        routes
+        devices: devices(get(server, "/audioDevices"))
+        mixer: get(server, "/volumeSettings/streamer")
+        status: "Sonar for Streamers"
+    }
+}
+
+priv fn encode_id(id: str) -> str {
+    let out = Vec.new<u8>()
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46 || b == 126 {
+            out.push(b)
+        } else {
+            out.push(37)
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn switch_device(server: Endpoint, mix: u64, id: str) -> bool needs { Http } {
+    if !streaming(server) || id == "" || id == "." || id == ".." { return false }
+    if mix > 2 { return false }
+    let found = false
+    for d in devices(get(server, "/audioDevices")) {
+        if d.id == id && d.input == (mix == 2) { found = true }
+    }
+    if !found { return false }
+    let before = get(server, "/streamRedirections")
+    for i in 0..3 { if redirect(before, i).is_null() { return false } }
+    let path = "/streamRedirections/${route(mix)}/deviceId/${encode_id(id)}"
+    if request(server, "PUT", path) is .None { return false }
+    Http.sleep(180)
+    let after = get(server, "/streamRedirections")
+    for i in 0..3 {
+        if i == mix {
+            if string(redirect(after, i), "deviceId") != id { return false }
+        } else if redirect(after, i).encode() != redirect(before, i).encode() { return false }
+    }
+    true
+}
+
+priv fn adjust(server: Endpoint, i: u64, action: str, value: u64) -> bool needs { Http } {
+    if i >= 6 || value > 100 || !streaming(server) { return false }
+    let .Some(old) = level(get(server, "/volumeSettings/streamer"), i, 0) else { return false }
+    let n = match action {
+        "up" => if old.percent > 95 { 100 } else { old.percent + 5 }
+        "down" => if old.percent < 5 { 0 } else { old.percent - 5 }
+        _ => value
+    }
+    let change = if action == "mute" { "isMuted/${!old.muted}" } else { "volume/${n.to_f64() / 100.0}" }
+    if request(server, "PUT", "/volumeSettings/streamer/monitoring/${key(i)}/$change") is .None { return false }
+    let .Some(after) = level(get(server, "/volumeSettings/streamer"), i, 0) else { return false }
+    if action == "mute" { after.muted != old.muted } else { after.percent == n }
+}
+
+test "chat and microphone levels stay isolated when another level is malformed" {
+    let raw = std.json.Value.parse(r#"{"devices":{"game":{"stream":{"monitoring":{"volume":1.1,"muted":false}}},"chatRender":{"stream":{"monitoring":{"volume":0.7,"muted":false}}},"chatCapture":{"stream":{"streaming":{"volume":0.45,"muted":true}}}}}"#) ?? .Null
+    assert level(raw, 1, 0) is .None
+    assert level(raw, 2, 0) is .Some(chat) && chat.percent == 70
+    assert level(raw, 5, 1) is .Some(mic) && mic.percent == 45 && mic.muted
+    assert level(raw, 5, 0) is .None
+    assert encode_id("a/b +") == "a%2Fb%20%2B"
+}

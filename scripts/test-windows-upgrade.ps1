@@ -12,7 +12,7 @@ if (-not $Isolated -and $env:GITHUB_ACTIONS -ne 'true') {
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Better Sonar'
 $machineUninstall = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'Cargo.toml') | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches[0].Groups[1].Value
+$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'package.blood') | Select-String '^\s*version: "(\d+\.\d+\.\d+)"\s*$').Matches[0].Groups[1].Value
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $legacy = 'https://github.com/wooseongDev/better-sonar/releases/download/v0.0.6'
 $config = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'dev.wooseong.better-sonar/settings.json'

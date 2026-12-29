@@ -29,10 +29,17 @@ function Find-Tool([string]$Name, [string[]]$Directories) {
 
 Push-Location $repo
 try {
-    $version = (Get-Content Cargo.toml | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches[0].Groups[1].Value
-    if ($Tag -and $Tag -cne "v$version") { throw "Tag '$Tag' must match Cargo.toml version '$version'" }
+    $version = (Get-Content package.blood | Select-String '^\s*version: "(\d+\.\d+\.\d+)"\s*$').Matches[0].Groups[1].Value
+    if ($Tag -and $Tag -cne "v$version") { throw "Tag '$Tag' must match package.blood version '$version'" }
+    $updater = Get-Content -LiteralPath src/update.blood -Raw
+    $key = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content scripts/windows/updater.pub -Raw)))
+    $publicKey = ($key.Trim() -split '\r?\n')[-1]
+    if (!$updater.Contains("const VERSION: str = `"$version`"") -or !$updater.Contains("const PUBLIC_KEY: str = `"$publicKey`"")) {
+        throw 'The Blood updater version and verification key must match package.blood and updater.pub.'
+    }
     if (-not $Binary) {
-        Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'better-sonar')
+        $null = New-Item -ItemType Directory -Force target/release
+        Invoke-Checked blood @('build', '--release', '-o', 'target/release/better-sonar.exe')
         $Binary = 'target/release/better-sonar.exe'
     }
     $Binary = (Resolve-Path -LiteralPath $Binary).Path
