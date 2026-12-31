@@ -1,6 +1,6 @@
 Package {
     name: "sonar"
-    version: "0.0.13"
+    version: "0.0.14"
     toolchain: "0.0.28"
     entry: "sonar.main"
     caps: [.Env, .Fs]
