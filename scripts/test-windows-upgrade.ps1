@@ -32,6 +32,9 @@ function Invoke-Installer([string]$Program, [string]$Arguments) {
 function Assert-Install([string]$Path, [string]$Kind, [string]$Shortcut) {
     $app = Get-Item -LiteralPath (Join-Path $Path 'better-sonar.exe')
     if ($app.VersionInfo.ProductVersion -ne $version) { throw "Unexpected app version $($app.VersionInfo.ProductVersion)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path 'vcruntime140.dll') -PathType Leaf)) {
+        throw "Missing bundled vcruntime140.dll at $Path"
+    }
     $marker = (Get-Content -LiteralPath (Join-Path $Path 'installer-kind') -Raw).Trim()
     if ($marker -ne $Kind) { throw "Expected installer kind $Kind, found $marker" }
     if (-not (Test-Path -LiteralPath $Shortcut -PathType Leaf)) { throw "Missing Start menu shortcut: $Shortcut" }
@@ -58,8 +61,10 @@ function Assert-AppStarts([string]$Path) {
 }
 
 function Assert-Removed([string]$Path, [string]$Shortcut) {
-    if ((Test-Path -LiteralPath (Join-Path $Path 'better-sonar.exe')) -or (Test-Path -LiteralPath $Shortcut)) {
-        throw "Uninstall left the app or its shortcut at $Path"
+    if ((Test-Path -LiteralPath (Join-Path $Path 'better-sonar.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $Path 'vcruntime140.dll')) -or
+        (Test-Path -LiteralPath $Shortcut)) {
+        throw "Uninstall left the app, runtime or shortcut at $Path"
     }
 }
 

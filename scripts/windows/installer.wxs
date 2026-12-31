@@ -25,6 +25,9 @@
                         WorkingDirectory="INSTALLDIR" Advertise="yes"/>
             </File>
           </Component>
+          <Component Id="VcRuntime" Guid="*" Win64="yes">
+            <File Id="VcRuntimeDll" Source="$(var.VcRuntime)" KeyPath="yes"/>
+          </Component>
           <Component Id="InstallerKind" Guid="*" Win64="yes">
             <File Source="msi/installer-kind" KeyPath="yes"/>
           </Component>
@@ -38,6 +41,7 @@
     </Directory>
     <Feature Id="Main" Title="Better Sonar" Level="1">
       <ComponentRef Id="App"/>
+      <ComponentRef Id="VcRuntime"/>
       <ComponentRef Id="InstallerKind"/>
       <ComponentRef Id="InstallLocation"/>
     </Feature>
