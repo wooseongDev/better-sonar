@@ -1,5 +1,97 @@
 namespace sonar
 
+priv fn json_bytes(s: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push_str(s)
+    out
+}
+
+priv layer DisabledSonarHttp: Http {
+    fn transfer(_server: Endpoint, verb: str, path: str, _limit: u64) -> Option<Vec<u8>> {
+        if verb == "GET" && path == "/subApps" {
+            return .Some(json_bytes(r#"{"subApps":{"sonar":{"isEnabled":false,"isReady":false,"isRunning":false}}}"#))
+        }
+        .None
+    }
+
+    fn sleep(_ms: u32) {}
+}
+
+priv layer ReadySonarHttp: Http {
+    fn transfer(_server: Endpoint, verb: str, path: str, _limit: u64) -> Option<Vec<u8>> {
+        if verb == "GET" && path == "/subApps" {
+            return .Some(json_bytes(r#"{"subApps":{"sonar":{"isEnabled":true,"isReady":true,"isRunning":true,"metadata":{"webServerAddress":"http://127.0.0.1:41234"}}}}"#))
+        }
+        if verb == "GET" && path == "/mode" {
+            return .Some(json_bytes(r#""stream""#))
+        }
+        if verb == "GET" && path == "/audioDevices" {
+            return .Some(json_bytes(r#"[{"id":"d0","friendlyName":"Headset","dataFlow":"render","role":"none","state":"active","isVad":false},{"id":"d1","friendlyName":"Speakers","dataFlow":"render","role":"none","state":"active","isVad":false},{"id":"m0","friendlyName":"Mic","dataFlow":"capture","role":"none","state":"active","isVad":false}]"#))
+        }
+        if verb == "GET" && path == "/streamRedirections" {
+            return .Some(json_bytes(r#"[{"streamRedirectionId":"monitoring","deviceId":"d0"},{"streamRedirectionId":"streaming","deviceId":"d1"},{"streamRedirectionId":"mic","deviceId":"m0"}]"#))
+        }
+        if verb == "GET" && path == "/volumeSettings/streamer" {
+            return .Some(json_bytes(r#"{"masters":{"stream":{"monitoring":{"volume":0.6,"muted":false},"streaming":{"volume":0.8,"muted":false}}}}"#))
+        }
+        .None
+    }
+
+    fn sleep(_ms: u32) {}
+}
+
+priv struct FakeSonarState {
+    mode: str
+    monitoring: str
+    streaming: str
+    mic: str
+    master_vol: str
+    master_muted: bool
+    corrupt_streaming: bool
+    requests: Vec<str>
+}
+
+priv layer StatefulSonarHttp(shared: view std.sync.Shared<std.sync.Mutex<FakeSonarState>>): Http {
+    fn transfer(_server: Endpoint, verb: str, path: str, _limit: u64) -> Option<Vec<u8>> {
+        shared.with_mutex(|mut st| {
+            if verb == "PUT" {
+                st.requests.push(path.clone())
+                if path == "/mode/classic" {
+                    st.mode = "classic"
+                    return .Some(json_bytes("ok"))
+                }
+                if path == "/streamRedirections/monitoring/deviceId/d1" {
+                    st.monitoring = "d1"
+                    if st.corrupt_streaming { st.streaming = "d0" }
+                    return .Some(json_bytes("ok"))
+                }
+                if path == "/volumeSettings/streamer/monitoring/master/volume/0.35" {
+                    st.master_vol = "0.35"
+                    return .Some(json_bytes("ok"))
+                }
+                if path == "/volumeSettings/streamer/monitoring/master/isMuted/true" {
+                    st.master_muted = true
+                    return .Some(json_bytes("ok"))
+                }
+                return .None
+            }
+            if path == "/mode" { return .Some(json_bytes("\"${st.mode}\"")) }
+            if path == "/audioDevices" {
+                return .Some(json_bytes(r#"[{"id":"d0","friendlyName":"Headset","dataFlow":"render","role":"none","state":"active","isVad":false},{"id":"d1","friendlyName":"Speakers","dataFlow":"render","role":"none","state":"active","isVad":false},{"id":"m0","friendlyName":"Mic","dataFlow":"capture","role":"none","state":"active","isVad":false}]"#))
+            }
+            if path == "/streamRedirections" {
+                return .Some(json_bytes("[{\"streamRedirectionId\":\"monitoring\",\"deviceId\":\"${st.monitoring}\"},{\"streamRedirectionId\":\"streaming\",\"deviceId\":\"${st.streaming}\"},{\"streamRedirectionId\":\"mic\",\"deviceId\":\"${st.mic}\"}]"))
+            }
+            if path == "/volumeSettings/streamer" {
+                return .Some(json_bytes("{\"masters\":{\"stream\":{\"monitoring\":{\"volume\":${st.master_vol},\"muted\":${st.master_muted}},\"streaming\":{\"volume\":0.8,\"muted\":false}}}}"))
+            }
+            .None
+        })
+    }
+
+    fn sleep(_ms: u32) {}
+}
+
 test "chat and microphone levels stay isolated when another level is malformed" {
     let raw = std.json.Value.parse(r#"{"devices":{"game":{"stream":{"monitoring":{"volume":1.1,"muted":false}}},"chatRender":{"stream":{"monitoring":{"volume":0.7,"muted":false}}},"chatCapture":{"stream":{"streaming":{"volume":0.45,"muted":true}}}}}"#) ?? .Null
     assert level(raw, 1, 0) is .None
@@ -17,4 +109,70 @@ test "classic, personal and broadcast levels stay independent" {
     let routes = std.json.Value.parse(r#"[{"id":"chat","deviceId":"headset"},{"id":"mic","deviceId":"usb"},{"id":"game","deviceId":"speakers"}]"#) ?? .Null
     let state = State { classic: true, routes }
     assert current(state,0) == "speakers" && current(state,1) == "headset" && current(state,2) == "usb"
+}
+
+test "discover reports GG stopped, Sonar disabled, and live endpoint via fake Http" {
+    provide { std.sys.MemFs, DisabledSonarHttp } {
+        let status = ""
+        assert discover("/programdata", mut status) is .None
+        assert status == "SteelSeries GG가 실행 중이 아닙니다"
+        std.sys.Fs.make_dir_all("/programdata/SteelSeries/GG")?
+        std.sys.Fs.write_atomic("/programdata/SteelSeries/GG/coreProps.json", json_bytes(r#"{"ggEncryptedAddress":"127.0.0.1:6327"}"#).view_of())?
+        assert discover("/programdata", mut status) is .None
+        assert status == "SteelSeries GG 설정에서 Sonar를 켜세요"
+    }
+    provide { std.sys.MemFs, ReadySonarHttp } {
+        std.sys.Fs.make_dir_all("/programdata/SteelSeries/GG")?
+        std.sys.Fs.write_atomic("/programdata/SteelSeries/GG/coreProps.json", json_bytes(r#"{"ggEncryptedAddress":"127.0.0.1:6327"}"#).view_of())?
+        let status = ""
+        let .Some(ep) = discover("/programdata", mut status) else { assert false; return }
+        assert ep.host == "127.0.0.1" && ep.port == 41234 && !ep.tls
+        let state = refresh(ep)
+        assert !state.classic && state.devices.len() == 3 && current(state, 0) == "d0"
+    }
+}
+
+test "switch_device, adjust, and change verify server state transitions through Http service" {
+    let ep = Endpoint { host: "127.0.0.1", port: 41234, tls: false }
+    let shared = std.sync.Shared.new_mutex(FakeSonarState {
+        mode: "stream"
+        monitoring: "d0"
+        streaming: "d1"
+        mic: "m0"
+        master_vol: "0.6"
+        master_muted: false
+        corrupt_streaming: false
+        requests: []
+    })
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { StatefulSonarHttp(shared) } {
+        let state = refresh(ep)
+        let prefs = Settings { first: "d0", second: "d1" }
+        assert !switch_device(ep, false, 0, "unknown-device")
+        assert change(state, prefs, 30, 35)
+        assert change(state, prefs, 50, 0)
+        assert change(state, prefs, 93, 0)
+        let updated = refresh(ep)
+        assert current(updated, 0) == "d1" && current(updated, 1) == "d1"
+        assert level(updated.mixer, 0, 0) is .Some(v) && v.percent == 35 && v.muted
+        assert change(updated, prefs, 94, 0)
+        assert !change(updated, prefs, 93, 0)
+    }
+    let count = shared.with_mutex(|mut st| st.requests.len())
+    assert count == 4
+    let poisoned = std.sync.Shared.new_mutex(FakeSonarState {
+        mode: "stream"
+        monitoring: "d0"
+        streaming: "d1"
+        mic: "m0"
+        master_vol: "0.6"
+        master_muted: false
+        corrupt_streaming: true
+        requests: []
+    })
+    defer std.sync.Shared.release_mutex(move poisoned)
+    provide { StatefulSonarHttp(poisoned) } {
+        // Switching monitoring must fail if another route unexpectedly changed.
+        assert !switch_device(ep, false, 0, "d1")
+    }
 }

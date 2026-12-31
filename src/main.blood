@@ -277,17 +277,17 @@ fn run(requested: Option<Profile>) needs { ui.WindowHost, Win, Http, std.sys.Env
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, Win, Http } { run(.None) }
+    provide { ui.WindowHost, Win, WinHttp, Http.Live } { run(.None) }
 }
 
 namespace sonar.dev
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, sonar.Win, sonar.Http } { sonar.run(.Some(.Dev)) }
+    provide { ui.WindowHost, sonar.Win, sonar.WinHttp, sonar.Http.Live } { sonar.run(.Some(.Dev)) }
 }
 
 namespace sonar.mock
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, sonar.Win, sonar.Http } { sonar.run(.Some(.Mock)) }
+    provide { ui.WindowHost, sonar.Win, sonar.WinHttp, sonar.Http.Live } { sonar.run(.Some(.Mock)) }
 }

@@ -61,7 +61,7 @@ priv fn update(h: u64, dir: str, folder: str) -> bool needs { Win, Http, std.sys
     let path = "$releases/download/v$version/$name"
     if string(asset,"url") != "https://github.com$path" { return notice(h,"업데이트 주소가 올바르지 않습니다.") }
     if Win.message(h,wide("Better Sonar $version 버전을 설치할까요?").view_of(),wide("Better Sonar").view_of(),36) != 6 { return false }
-    let .Some(bytes) = transfer(github,"GET",path,268435456) else { return notice(h,"다운로드에 실패했습니다.") }
+    let .Some(bytes) = Http.transfer(github,"GET",path,268435456) else { return notice(h,"다운로드에 실패했습니다.") }
     if !verified(bytes.view_of(),PUBLIC_KEY,string(asset,"signature"),version) { return notice(h,"설치 파일 서명을 검증할 수 없습니다.") }
     let file = "$folder/$name"
     let saved = try {

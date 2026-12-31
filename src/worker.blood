@@ -11,7 +11,7 @@ priv struct Job {
 
 @c_fn("sonar_worker")
 pub fn worker(handle: u64) -> u32 {
-    provide { Win, Http, std.sys.SystemFs } {
+    provide { Win, WinHttp, Http.Live, std.sys.SystemFs } {
         let .Some(job) = std.hot.try_box_take<Job>(handle) else { return 1 }
         let ok = job.command == 2 || change(job.state,job.settings,job.command,job.value)
         job.state = load_state(job.root)
