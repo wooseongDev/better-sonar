@@ -11,6 +11,13 @@ priv fn resolve_theme(theme: str) -> ui.tokens.Theme needs { Win } {
     if dark { .Dark } else { .Light }
 }
 
+priv fn taskbar_uses_light_theme() -> bool needs { Win } {
+    let light = 0u32
+    let size = 4u32
+    let path = wide(r#"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"#)
+    Win.reg_read(0xffffffff80000001,path.view_of(),wide("SystemUsesLightTheme").view_of(),16,0,mut light,mut size) == 0 && light != 0
+}
+
 priv fn register(h: u64, profile: Profile, s: Settings) -> bool needs { Win } {
     for i in 1..5 { let _ = Win.unregister(h,i.to_i32()) }
     if !global_keys(profile,s) { return true }
@@ -115,13 +122,147 @@ priv fn render_profile_icon(profile: Profile, size: u64) -> (Vec<u32>, Vec<u8>) 
     (pixels, mask)
 }
 
-priv fn tray_icon(profile: Profile) -> (u64, bool) needs { Win } {
+@derive(Copy, Eq)
+priv enum TrayIconKind {
+    HeadsetDark
+    HeadsetLight
+    SpeakerDark
+    SpeakerLight
+}
+
+@derive(Copy, Eq)
+priv struct TrayAppearance {
+    light_taskbar: bool
+    using_speaker: bool
+}
+
+priv fn using_speaker(state: State, prefs: Settings) -> bool {
+    if state.server is .None || prefs.second == "" { return false }
+    if !state.classic { return current(state, 0) == prefs.second }
+    current(state, 0) == prefs.second &&
+        current(state, 1) == prefs.second &&
+        current(state, 3) == prefs.second &&
+        current(state, 4) == prefs.second
+}
+
+priv fn tray_icon_kind(appearance: TrayAppearance) -> TrayIconKind {
+    match (appearance.using_speaker, appearance.light_taskbar) {
+        (false, false) => .HeadsetDark
+        (false, true) => .HeadsetLight
+        (true, false) => .SpeakerDark
+        (true, true) => .SpeakerLight
+    }
+}
+
+priv fn device_name_by_id(devices: Vec<Device>, id: str) -> Option<str> {
+    if id == "" { return .None }
+    for d in devices {
+        if d.id == id { return .Some(d.name.clone()) }
+    }
+    .None
+}
+
+priv fn tray_tooltip(profile: Profile, state: State) -> str {
+    let title = app_title(profile)
+    if state.server is .Some(_) {
+        let id = current(state, 0)
+        let uniform = !state.classic || (current(state, 1) == id && current(state, 3) == id && current(state, 4) == id)
+        if uniform {
+            if device_name_by_id(state.devices, id) is .Some(name) {
+                return "$title - $name"
+            }
+        }
+    }
+    "$title - ${state.status}"
+}
+
+priv fn set_tray_tip(mut tray: Vec<u64>, text: str) {
+    // NOTIFYICONDATAW.szTip occupies 128 UTF-16 code units starting at byte offset 40 (tray[5..37]).
+    for i in 5..37 { tray[i] = 0 }
+    let tip = wide(text)
+    let len = if tip.len() > 0 { tip.len() - 1 } else { 0 }
+    if len > 127 { len = 127 }
+    if len > 0 && tip[len - 1] >= 0xd800u16 && tip[len - 1] <= 0xdbffu16 { len = len - 1 }
+    for i in 0..len {
+        tray[5 + i / 4] = tray[5 + i / 4] | (tip[i].to_u64() << ((i % 4) * 16))
+    }
+}
+
+priv fn icon_from_png(kind: TrayIconKind, size: u64) -> u64 needs { Win } {
+    let px = size.to_i32()
+    match kind {
+        .HeadsetDark => {
+            let data = TRAY_DARK_PNG
+            Win.icon_from_resource(data, data.len().to_u32(), 1, 0x00030000, px, px, 0)
+        }
+        .HeadsetLight => {
+            let data = TRAY_LIGHT_PNG
+            Win.icon_from_resource(data, data.len().to_u32(), 1, 0x00030000, px, px, 0)
+        }
+        .SpeakerDark => {
+            let data = TRAY_SPEAKER_DARK_PNG
+            Win.icon_from_resource(data, data.len().to_u32(), 1, 0x00030000, px, px, 0)
+        }
+        .SpeakerLight => {
+            let data = TRAY_SPEAKER_LIGHT_PNG
+            Win.icon_from_resource(data, data.len().to_u32(), 1, 0x00030000, px, px, 0)
+        }
+    }
+}
+
+priv fn tray_icon(profile: Profile, appearance: TrayAppearance) -> (u64, bool) needs { Win } {
     let size = tray_icon_size(Win.metric(49), Win.metric(50))
     if profile == .Production {
+        let png = icon_from_png(tray_icon_kind(appearance), size)
+        if png != 0 { return (png, true) }
         let loaded = Win.load_image(Win.module(0), 1, 1, size.to_i32(), size.to_i32(), 0)
         if loaded != 0 { return (loaded, true) }
         return (Win.icon(Win.module(0), 1), false)
     }
     let (pixels, mask) = render_profile_icon(profile, size)
     (Win.create_icon(Win.module(0), size.to_i32(), size.to_i32(), 1, 32, mask.view_of(), pixels.view_of()), true)
+}
+
+priv fn sync_tray(
+    profile: Profile,
+    state: State,
+    prefs: Settings,
+    mut tray: Vec<u64>,
+    tray_ready: bool,
+    mut appearance: TrayAppearance,
+    mut tooltip: str,
+    mut icon: u64,
+    mut icon_owned: bool,
+) needs { Win } {
+    let next_appearance = TrayAppearance {
+        light_taskbar: taskbar_uses_light_theme()
+        using_speaker: using_speaker(state, prefs)
+    }
+    let next_tooltip = tray_tooltip(profile, state)
+    let icon_changed = profile == .Production && next_appearance != appearance
+    let tip_changed = next_tooltip != tooltip
+    if !icon_changed && !tip_changed { return }
+    let old_icon = icon
+    let old_owned = icon_owned
+    let replaced_icon = false
+    if icon_changed {
+        let (next_icon, next_owned) = tray_icon(profile, next_appearance)
+        if next_icon != 0 {
+            icon = next_icon
+            icon_owned = next_owned
+            tray[4] = icon
+            replaced_icon = true
+        }
+    }
+    if tip_changed {
+        set_tray_tip(mut tray, next_tooltip)
+        tooltip = next_tooltip
+    }
+    appearance = next_appearance
+    if tray_ready {
+        let _ = Win.notify(1, tray.view_of())
+    }
+    if replaced_icon && old_owned && old_icon != 0 {
+        let _ = Win.destroy_icon(old_icon)
+    }
 }

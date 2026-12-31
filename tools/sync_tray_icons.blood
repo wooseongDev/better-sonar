@@ -1,0 +1,60 @@
+// Generates src/tray_assets.blood from assets/tray-*.png.
+namespace sonar_sync_tray_icons
+
+priv fn render_const(name: str, data: [u8], mut out: Vec<u8>) {
+    out.push_str("priv const $name: [u8; ${data.len()}] = [\n")
+    let i = 0u64
+    while i < data.len() {
+        out.push_str("    ")
+        let end = if i + 16 < data.len() { i + 16 } else { data.len() }
+        for j in i..end {
+            out.push_str("${data[j]}u8,")
+            if j + 1 < end { out.push_str(" ") }
+        }
+        out.push_str("\n")
+        i = end
+    }
+    out.push_str("]\n")
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let check_only = std.sys.Env.arg(0).unwrap_or("") == "--check"
+    let entries: [(str, str); 4] = [
+        ("TRAY_DARK_PNG", "assets/tray-dark.png"),
+        ("TRAY_LIGHT_PNG", "assets/tray-light.png"),
+        ("TRAY_SPEAKER_DARK_PNG", "assets/tray-speaker-dark.png"),
+        ("TRAY_SPEAKER_LIGHT_PNG", "assets/tray-speaker-light.png"),
+    ]
+    let out = Vec.new<u8>()
+    out.push_str("// Generated from assets/tray-*.png by tools/sync_tray_icons.blood.\n")
+    out.push_str("namespace sonar\n\n")
+    for idx in 0..entries.len() {
+        let (name, path) = entries[idx]
+        let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else {
+            std.sys.Stdio.eprintln("sync_tray_icons: failed to read $path")
+            return 1
+        }
+        if bytes.len() < 8 || bytes[0] != 137u8 || bytes[1] != 'P' || bytes[2] != 'N' || bytes[3] != 'G' {
+            std.sys.Stdio.eprintln("sync_tray_icons: $path is not a valid PNG file")
+            return 1
+        }
+        render_const(name, bytes.view_of(), mut out)
+        if idx + 1 < entries.len() { out.push_str("\n") }
+    }
+    let expected = out.to_str() ?? ""
+    let current = (try std.sys.Fs.read_text("src/tray_assets.blood")).ok().unwrap_or("")
+    if current == expected { return 0 }
+    if check_only {
+        std.sys.Stdio.eprintln("sync_tray_icons: src/tray_assets.blood is out of sync with assets/tray-*.png. Run `blood run tools/sync_tray_icons.blood`.")
+        return 1
+    }
+    if !(try std.sys.Fs.write_atomic("src/tray_assets.blood", out.view_of())).is_ok() {
+        std.sys.Stdio.eprintln("sync_tray_icons: failed to write src/tray_assets.blood")
+        return 1
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}

@@ -17,7 +17,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "sonar_proc", "sonar_worker", "AppendMenuW", "CreateMutexW",
-            "CreateIcon", "DestroyIcon",
+            "CreateIcon", "CreateIconFromResourceEx", "DestroyIcon",
             "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyMenu",
             "FindWindowW", "GetCursorPos", "GetDoubleClickTime", "GetLastError",
             "GetModuleFileNameW", "GetModuleHandleW", "GetSystemMetrics", "GetWindowLongPtrW", "KillTimer",

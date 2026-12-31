@@ -8,6 +8,7 @@ priv const LEFT_DOUBLE: u64 = 0x0203
 priv const RIGHT_UP: u64 = 0x0205
 priv const REOPEN: u32 = 32771
 priv const JOB_DONE: u32 = 32772
+priv const WM_SETTINGCHANGE: u32 = 26
 priv const WM_TIMER: u32 = 275
 priv const WM_HOTKEY: u32 = 786
 
@@ -25,6 +26,7 @@ extern service Win {
     fn register_message(@ptr text: [u16]) -> u32 = "RegisterWindowMessageW"
     fn timer(hwnd: u64, id: u64, ms: u32, cb: u64) -> u64 = "SetTimer"
     fn create_icon(instance: u64, w: i32, h: i32, planes: u8, bits: u8, @ptr mask: [u8], @ptr pixels: [u32]) -> u64 = "CreateIcon"
+    fn icon_from_resource(@ptr data: [u8], size: u32, is_icon: i32, version: u32, cx: i32, cy: i32, flags: u32) -> u64 = "CreateIconFromResourceEx"
     fn destroy_icon(icon: u64) -> i32 = "DestroyIcon"
     fn icon(instance: u64, id: u64) -> u64 = "LoadIconW"
     fn load_image(instance: u64, name: u64, kind: u32, cx: i32, cy: i32, flags: u32) -> u64 = "LoadImageW"
@@ -64,7 +66,7 @@ priv const ACTION: u32 = 32773
 @c_fn("sonar_proc")
 pub fn window_proc(hwnd: u64, msg: u32, wp: u64, lp: u64) -> u64 {
     provide { Win } {
-        if msg == TRAY || msg == REOPEN || msg == JOB_DONE || msg == WM_HOTKEY || msg == WM_TIMER ||
+        if msg == TRAY || msg == REOPEN || msg == JOB_DONE || msg == WM_HOTKEY || msg == WM_TIMER || msg == WM_SETTINGCHANGE ||
             (msg >= 49152 && msg == Win.register_message(wide("TaskbarCreated").view_of())) {
             // TrackPopupMenu runs a nested message loop. The outer loop cannot close it.
             if msg == REOPEN || (msg == TRAY && (lp == LEFT_UP || lp == LEFT_DOUBLE)) {

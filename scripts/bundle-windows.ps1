@@ -90,6 +90,7 @@ try {
     if ($Tag -and $Tag -cne "v$version") { throw "Tag '$Tag' must match package.blood version '$version'" }
     $blood = Find-Blood $repo $manifest
     Invoke-Checked $blood @('run', 'tools/sync_version.blood', '--', '--check')
+    Invoke-Checked $blood @('run', 'tools/sync_tray_icons.blood', '--', '--check')
     $versionSource = Get-Content -LiteralPath 'src/version.blood' -Raw
     $updater = Get-Content -LiteralPath 'src/update.blood' -Raw
     $key = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content 'scripts/windows/updater.pub' -Raw)))

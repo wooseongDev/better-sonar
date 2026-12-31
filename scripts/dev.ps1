@@ -21,7 +21,8 @@ function Get-WatchFingerprint([string]$RepoRoot) {
     $pkg = Get-Item -LiteralPath (Join-Path $RepoRoot 'package.blood') -ErrorAction SilentlyContinue
     if ($pkg) { $items += $pkg }
     $items += @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.blood' -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ne 'version.blood' -and $_.Name -notlike '*_tests.blood' })
+        Where-Object { $_.Name -ne 'version.blood' -and $_.Name -ne 'tray_assets.blood' -and $_.Name -notlike '*_tests.blood' })
+    $items += @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'assets') -Filter 'tray-*.png' -File -ErrorAction SilentlyContinue)
     ($items | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }) -join "`n"
 }
 
@@ -39,6 +40,8 @@ function Stop-RunningProfile([string]$ProfileName, [string]$BinaryPath, [Diagnos
 function Invoke-ProfileBuild([string]$ProfileName, [string]$BinaryPath) {
     blood run tools/sync_version.blood
     if ($LASTEXITCODE) { throw 'Could not sync src/version.blood from package.blood' }
+    blood run tools/sync_tray_icons.blood
+    if ($LASTEXITCODE) { throw 'Could not sync src/tray_assets.blood from assets/tray-*.png' }
     blood build "sonar.$ProfileName.main" -o $BinaryPath
     if ($LASTEXITCODE) { throw "Could not build $ProfileName" }
 }
