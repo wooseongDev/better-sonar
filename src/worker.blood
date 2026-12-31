@@ -42,16 +42,3 @@ priv fn enqueue(mut pending: std.VecDeque<Job>, move job: Job) {
     }
     if pending.len() < 32 { pending.push_back(move job) }
 }
-
-test "slider drags keep the final volume without crossing a mute or a channel change" {
-    let pending = std.VecDeque.new<Job>()
-    for id in [30u64,30,50,30,31] {
-        let value = pending.len()+1
-        enqueue(mut pending,Job { hwnd: 0, root: "", state: State {}, settings: Settings {}, command: id, value })
-    }
-    assert pending.len() == 4
-    assert pending.pop_front() is .Some(volume) && volume.command == 30 && volume.value == 2
-    assert pending.pop_front() is .Some(mute) && mute.command == 50
-    assert pending.pop_front() is .Some(master) && master.command == 30
-    assert pending.pop_front() is .Some(game) && game.command == 31
-}

@@ -2,4 +2,4 @@ pre-commit:
   commands:
     blood:
       glob: "**/*.blood"
-      run: blood check && blood test
+      run: blood check --all-errors && blood lint && blood test

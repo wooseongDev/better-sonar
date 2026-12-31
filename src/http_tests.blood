@@ -1,0 +1,10 @@
+namespace sonar
+
+test "discovery rejects remote hosts, credentials and embedded paths" {
+    assert endpoint("127.0.0.1:1234", true) is .Some(_)
+    assert endpoint("http://localhost:1234/", false) is .Some(_)
+    assert endpoint("http://127.0.0.1:80@evil.com", false) is .None
+    assert endpoint("http://localhost:80/path", false) is .None
+    assert endpoint("10.0.0.1:443", true) is .None
+    assert endpoint("https://localhost:443", false) is .None
+}

@@ -40,16 +40,22 @@ Use `-NoBuild` to reopen an existing profile or run its last build. Exit that pr
 
 ## Build on Windows x64
 
-Use Blood 0.0.26, Clang 16 or later with LLD, and Visual Studio Build Tools with the C++ desktop workload and Windows SDK. The smoke test uses PowerShell 7 and Node.js for a local GG and Sonar fixture.
+Use Blood 0.0.28, Clang 16 or later with LLD, and Visual Studio Build Tools with the C++ desktop workload and Windows SDK. The smoke test uses PowerShell 7 and Node.js for a local GG and Sonar fixture.
 
 ```powershell
+./scripts/install-blood.ps1
+$env:PATH = "$PWD\.toolchain\0.0.28\bin;$env:PATH"
 $env:BLOOD_CPU = 'x86-64'
 New-Item -ItemType Directory -Force target/debug
-blood pkg fetch
+blood check --all-errors
+blood lint
+blood lint --dead --entry sonar.main --entry sonar.dev.main --entry sonar.mock.main
 blood test
 blood build -o target/debug/better-sonar.exe
 blood build sonar.mock.main -o target/debug/better-sonar-mock.exe
 ./scripts/smoke-windows.ps1 -MockBinary target/debug/better-sonar-mock.exe
 ```
+
+`./scripts/install-blood.ps1` installs the pinned Blood toolchain into `.toolchain/0.0.28` (outside the compiler's source scan) and fetches package dependencies. `./scripts/dev.ps1` picks up `.toolchain/0.0.28/bin` automatically.
 
 The smoke test uses an isolated instance and temporary settings. Development builds store settings separately from installed copies.

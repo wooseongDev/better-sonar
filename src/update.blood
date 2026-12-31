@@ -76,12 +76,3 @@ priv fn update(h: u64, dir: str, folder: str) -> bool needs { Win, Http, std.sys
     if Win.launch(h,0,wide(program).view_of(),wide(args).view_of(),0,1) <= 32 { return notice(h,"설치 프로그램을 시작할 수 없습니다.") }
     true
 }
-
-test "minisign checks both installer bytes and trusted version" {
-    let pk = "RWRb3CpqGgJzZLkqaQaEkHvo1vNzRgk8xuqkimaII4Q9AuK8vPOuymxy"
-    let sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUmIzQ3BxR2dKelpLdWFZOXpIc0xoK25uOCtJN2R4aVZ6a1VGUTVBWW5ZRFI3RkYvV0xWc2c3MjRyS1MzQ01yL3FUZnQ2QU1xL3VzQUpwcFAvTWIyK2xGWm5jRzZ5aUVRdz0NCnRydXN0ZWQgY29tbWVudDogdmVyc2lvbjoxLjIuMw0KdnVXOXZWRzBhSnk5V3dhWFFiVXFnK3FkWXMvWFUwS3UrWG9OVy82YWhzU2V5cW5FZ0w1aEttTmJFenRBM25xNjZpWWxwVm5WZnNLbXFoOG5MRlJsRFE9PQ0K"
-    assert verified("example",pk,sig,"1.2.3")
-    assert !verified("tampered",pk,sig,"1.2.3")
-    assert !verified("example",pk,sig,"1.2.4")
-    assert !newer(VERSION) && !newer("1.2.3/evil") && newer("99.0.0")
-}

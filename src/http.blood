@@ -69,12 +69,3 @@ priv fn transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<V
     }
     .None
 }
-
-test "discovery rejects remote hosts, credentials and embedded paths" {
-    assert endpoint("127.0.0.1:1234", true) is .Some(_)
-    assert endpoint("http://localhost:1234/", false) is .Some(_)
-    assert endpoint("http://127.0.0.1:80@evil.com", false) is .None
-    assert endpoint("http://localhost:80/path", false) is .None
-    assert endpoint("10.0.0.1:443", true) is .None
-    assert endpoint("https://localhost:443", false) is .None
-}

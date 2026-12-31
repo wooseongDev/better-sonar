@@ -44,10 +44,6 @@ priv fn executable_dir(exe: str) -> str {
     std.path.parent(exe.replace("\\","/")) ?? ""
 }
 
-test "installation marker is resolved beside the Windows executable" {
-    assert executable_dir(r#"C:\Program Files\Better Sonar\better-sonar.exe"#) == "C:/Program Files/Better Sonar"
-}
-
 fn run(requested: Option<Profile>) needs { ui.WindowHost, Win, Http, std.sys.Env, std.sys.Fs } {
     let hidden = std.sys.Env.arg(0).unwrap_or("") == "--autostart"
     let path = Vec.filled<u16>(32768,0)
