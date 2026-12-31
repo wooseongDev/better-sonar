@@ -1,0 +1,20 @@
+namespace sonar
+
+test "tray icon sizing clamps DPI metrics and scales profile bitmaps cleanly" {
+    assert tray_icon_size(0, 0) == 16
+    assert tray_icon_size(16, 16) == 16
+    assert tray_icon_size(24, 24) == 24
+    assert tray_icon_size(32, 32) == 32
+    assert tray_icon_size(128, 128) == 64
+
+    let (p16, m16) = render_profile_icon(.Dev, 16)
+    assert p16.len() == 256 && m16.len() == 32
+    assert p16[0] == 0xff155bcbu32
+
+    let (p24, m24) = render_profile_icon(.Mock, 24)
+    assert p24.len() == 576 && m24.len() == 96
+    assert p24[0] == 0xff7341c4u32
+
+    let (p32, m32) = render_profile_icon(.Dev, 32)
+    assert p32.len() == 1024 && m32.len() == 128
+}

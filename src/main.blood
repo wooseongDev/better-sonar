@@ -87,8 +87,8 @@ fn run(requested: Option<Profile>) needs { ui.WindowHost, Win, Http, std.sys.Env
     defer { let _ = std.hot.try_box_drop<std.VecDeque<Event>>(inbox) }
     let _ = Win.subclass(h,-21,inbox)
     let _ = Win.subclass(h,-4,Win.callback().raw())
-    let icon = tray_icon(profile)
-    defer { if !installed { let _ = Win.destroy_icon(icon) } }
+    let (icon, icon_owned) = tray_icon(profile)
+    defer { if icon_owned { let _ = Win.destroy_icon(icon) } }
     // NOTIFYICONDATAW and MSG use the x64 Windows ABI.
     let tray = Vec.filled<u64>(122,0)
     tray[0] = 976

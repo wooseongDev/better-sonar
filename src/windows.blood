@@ -27,6 +27,8 @@ extern service Win {
     fn create_icon(instance: u64, w: i32, h: i32, planes: u8, bits: u8, @ptr mask: [u8], @ptr pixels: [u32]) -> u64 = "CreateIcon"
     fn destroy_icon(icon: u64) -> i32 = "DestroyIcon"
     fn icon(instance: u64, id: u64) -> u64 = "LoadIconW"
+    fn load_image(instance: u64, name: u64, kind: u32, cx: i32, cy: i32, flags: u32) -> u64 = "LoadImageW"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
     fn notify(action: u32, @ptr data: [u64]) -> i32 = "Shell_NotifyIconW"
     fn foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
     fn menu() -> u64 = "CreatePopupMenu"

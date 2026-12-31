@@ -74,16 +74,54 @@ priv fn tray_menu(h: u64, state: State, s: Settings, mixer: bool) -> u64 needs {
     result.to_u64()
 }
 
-priv fn tray_icon(profile: Profile) -> u64 needs { Win } {
-    if profile == .Production { return Win.icon(Win.module(0),1) }
+priv fn tray_icon_size(sm_cx: i32, sm_cy: i32) -> u64 {
+    let raw = if sm_cx > 0 && sm_cy > 0 {
+        if sm_cx < sm_cy { sm_cx } else { sm_cy }
+    } else if sm_cx > 0 {
+        sm_cx
+    } else if sm_cy > 0 {
+        sm_cy
+    } else {
+        16
+    }
+    let size = raw.to_u64()
+    if size < 16 { 16 } else if size > 64 { 64 } else { size }
+}
+
+priv fn render_profile_icon(profile: Profile, size: u64) -> (Vec<u32>, Vec<u8>) {
     let color = if profile == .Dev { 0xff155bcbu32 } else { 0xff7341c4u32 }
     let glyph = if profile == .Dev { [30u32,17,17,17,17,17,30] } else { [17u32,27,21,21,17,17,17] }
-    let pixels = Vec.filled<u32>(256,color)
-    for y in 0..14 {
-        for x in 0..10 {
-            if (glyph[y/2] & (16u32 >> (x/2).to_u32())) != 0 { pixels[(y+1)*16+x+3] = 0xffffffff }
+    let pixels = Vec.filled<u32>(size * size, color)
+    let scale = if size / 8 > 0 { size / 8 } else { 1 }
+    let gw = 5 * scale
+    let gh = 7 * scale
+    let ox = (size - gw) / 2
+    let oy = (size - gh) / 2
+    for gy in 0..7 {
+        for gx in 0..5 {
+            if (glyph[gy] & (16u32 >> gx.to_u32())) == 0 { continue }
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let x = ox + gx * scale + dx
+                    let y = oy + gy * scale + dy
+                    if x < size && y < size { pixels[y * size + x] = 0xffffffff }
+                }
+            }
         }
     }
-    let mask = Vec.filled<u8>(32,0)
-    Win.create_icon(Win.module(0),16,16,1,32,mask.view_of(),pixels.view_of())
+    // CreateIcon requires monochrome AND mask rows padded to 16-bit word boundaries.
+    let row_bytes = ((size + 15) / 16) * 2
+    let mask = Vec.filled<u8>(row_bytes * size, 0)
+    (pixels, mask)
+}
+
+priv fn tray_icon(profile: Profile) -> (u64, bool) needs { Win } {
+    let size = tray_icon_size(Win.metric(49), Win.metric(50))
+    if profile == .Production {
+        let loaded = Win.load_image(Win.module(0), 1, 1, size.to_i32(), size.to_i32(), 0)
+        if loaded != 0 { return (loaded, true) }
+        return (Win.icon(Win.module(0), 1), false)
+    }
+    let (pixels, mask) = render_profile_icon(profile, size)
+    (Win.create_icon(Win.module(0), size.to_i32(), size.to_i32(), 1, 32, mask.view_of(), pixels.view_of()), true)
 }

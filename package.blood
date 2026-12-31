@@ -20,8 +20,8 @@ Package {
             "CreateIcon", "DestroyIcon",
             "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyMenu",
             "FindWindowW", "GetCursorPos", "GetDoubleClickTime", "GetLastError",
-            "GetModuleFileNameW", "GetModuleHandleW", "GetWindowLongPtrW", "KillTimer",
-            "LoadIconW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
+            "GetModuleFileNameW", "GetModuleHandleW", "GetSystemMetrics", "GetWindowLongPtrW", "KillTimer",
+            "LoadIconW", "LoadImageW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
             "RegDeleteKeyValueW", "RegGetValueW", "RegisterHotKey", "RegisterWindowMessageW",
             "RegSetKeyValueW", "SetForegroundWindow", "SetTimer", "SetWindowLongPtrW",
             "Shell_NotifyIconW", "ShellExecuteW", "Sleep", "TrackPopupMenu", "EndMenu",
@@ -29,7 +29,6 @@ Package {
             "WinHttpOpenRequest", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpReceiveResponse",
             "WinHttpSendRequest", "WinHttpSetOption", "WinHttpSetTimeouts",
         ]
-    unloaded: ["tools/*.blood"]
         windows: Link {
             libs: ["user32", "shell32", "winhttp", "advapi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
