@@ -100,7 +100,7 @@ priv fn shortcut(text: str) -> Option<(u32,u32)> {
                 let name = name.strip_prefix("KEY") ?? (name.strip_prefix("DIGIT") ?? name.clone())
                 if name.len() == 1 {
                     let b = name.byte(0)
-                    if (b >= 65 && b <= 90) || (b >= 48 && b <= 57) { keycode = b.to_u32() }
+                    if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { keycode = b.to_u32() }
                 } else {
                     let n = std.num.parse_u64(name.strip_prefix("F") ?? "") ?? 0
                     if n >= 1 && n <= 24 { keycode = 111 + n.to_u32() }

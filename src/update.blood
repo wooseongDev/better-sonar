@@ -11,7 +11,7 @@ priv fn verified(data: [u8], public: str, signature: str, version: str) -> bool 
     if lines.len() != 4 || lines[2] != "trusted comment: version:$version" { return false }
     let pk = decode(public)
     let packet = decode(lines[1])
-    if pk.len() != 42 || packet.len() != 74 || packet[0] != 69 || packet[1] != 68 { return false }
+    if pk.len() != 42 || packet.len() != 74 || packet[0] != 'E' || packet[1] != 'D' { return false }
     for i in 2..10 { if pk[i] != packet[i] { return false } }
     let key: [u8; 32] = [0; 32]
     for i in 0..32 { key[i] = pk[10+i] }

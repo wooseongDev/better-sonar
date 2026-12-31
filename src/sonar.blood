@@ -118,10 +118,10 @@ priv fn encode_id(id: str) -> str {
     let out = Vec.new<u8>()
     for i in 0..id.len() {
         let b = id.byte(i)
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46 || b == 126 {
+        if (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_' || b == '.' || b == '~' {
             out.push(b)
         } else {
-            out.push(37)
+            out.push('%')
             out.push_hex(b.to_u64(), 2, .Upper)
         }
     }

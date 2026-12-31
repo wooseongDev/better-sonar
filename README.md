@@ -36,7 +36,7 @@ Each profile has its own single-instance lock. **Dev changes the same live audio
 
 Mock runs a temporary local GG and Sonar server. It never registers global shortcuts or starts at login. Keep the terminal open and choose Exit from the tray to stop the server. Audio resets on each launch. UI preferences persist.
 
-Use `-NoBuild` to reopen an existing profile or run its last build. Exit that profile before rebuilding. The default `sonar.main` entry uses the installed profile only next to an `installer-kind` marker.
+Use `-NoBuild` to reopen an existing profile or run its last build. Use `-Watch` to automatically rebuild and restart on `.blood` edits. Exit that profile before rebuilding without `-Watch`. The default `sonar.main` entry uses the installed profile only next to an `installer-kind` marker.
 
 ## Build on Windows x64
 
@@ -47,6 +47,7 @@ Use Blood 0.0.28, Clang 16 or later with LLD, and Visual Studio Build Tools with
 $env:PATH = "$PWD\.toolchain\0.0.28\bin;$env:PATH"
 $env:BLOOD_CPU = 'x86-64'
 New-Item -ItemType Directory -Force target/debug
+blood run tools/sync_version.blood -- --check
 blood check --all-errors
 blood lint
 blood lint --dead --entry sonar.main --entry sonar.dev.main --entry sonar.mock.main
