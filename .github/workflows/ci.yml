@@ -18,15 +18,34 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      - name: Configure Git LF line endings
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           persist-credentials: false
 
+      - name: Configure Blood cache and build environment
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'blood-cache'
+          $store = Join-Path $env:RUNNER_TEMP 'blood-store'
+          New-Item -ItemType Directory -Force -Path $cache, $store | Out-Null
+          "BLOOD_CACHE_DIR=$cache" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "BLOOD_DB=$store" | Add-Content -LiteralPath $env:GITHUB_ENV
+          'SOURCE_DATE_EPOCH=1700000000' | Add-Content -LiteralPath $env:GITHUB_ENV
+
       - name: Install Blood
         run: ./scripts/install-blood.ps1
 
-      - run: blood check
+      - run: blood run tools/sync_version.blood -- --check
+      - run: blood run tools/sync_tray_icons.blood -- --check
+      - run: blood check --all-errors
       - run: blood lint
+      - run: blood lint --dead --entry sonar.main --entry sonar.dev.main --entry sonar.mock.main
       - run: blood test
       - name: Exercise the Windows tray
         run: |

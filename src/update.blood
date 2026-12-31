@@ -1,6 +1,5 @@
 namespace sonar
 
-priv const VERSION: str = "0.0.13"
 priv const PUBLIC_KEY: str = "RWTsNp6m5viKKG7f+6d7IZjb1FQylG6AOdr5wH4DNT0uB2iyu9zAjSXC"
 
 priv fn decode(text: str) -> Vec<u8> {
@@ -12,7 +11,7 @@ priv fn verified(data: [u8], public: str, signature: str, version: str) -> bool 
     if lines.len() != 4 || lines[2] != "trusted comment: version:$version" { return false }
     let pk = decode(public)
     let packet = decode(lines[1])
-    if pk.len() != 42 || packet.len() != 74 || packet[0] != 69 || packet[1] != 68 { return false }
+    if pk.len() != 42 || packet.len() != 74 || packet[0] != 'E' || packet[1] != 'D' { return false }
     for i in 2..10 { if pk[i] != packet[i] { return false } }
     let key: [u8; 32] = [0; 32]
     for i in 0..32 { key[i] = pk[10+i] }
@@ -61,7 +60,7 @@ priv fn update(h: u64, dir: str, folder: str) -> bool needs { Win, Http, std.sys
     let path = "$releases/download/v$version/$name"
     if string(asset,"url") != "https://github.com$path" { return notice(h,"업데이트 주소가 올바르지 않습니다.") }
     if Win.message(h,wide("Better Sonar $version 버전을 설치할까요?").view_of(),wide("Better Sonar").view_of(),36) != 6 { return false }
-    let .Some(bytes) = transfer(github,"GET",path,268435456) else { return notice(h,"다운로드에 실패했습니다.") }
+    let .Some(bytes) = Http.transfer(github,"GET",path,268435456) else { return notice(h,"다운로드에 실패했습니다.") }
     if !verified(bytes.view_of(),PUBLIC_KEY,string(asset,"signature"),version) { return notice(h,"설치 파일 서명을 검증할 수 없습니다.") }
     let file = "$folder/$name"
     let saved = try {
@@ -75,13 +74,4 @@ priv fn update(h: u64, dir: str, folder: str) -> bool needs { Win, Http, std.sys
     let args = if kind == "msi" { "/i \"$file\" /passive /norestart AUTOLAUNCHAPP=True" } else { "/P /UPDATE" }
     if Win.launch(h,0,wide(program).view_of(),wide(args).view_of(),0,1) <= 32 { return notice(h,"설치 프로그램을 시작할 수 없습니다.") }
     true
-}
-
-test "minisign checks both installer bytes and trusted version" {
-    let pk = "RWRb3CpqGgJzZLkqaQaEkHvo1vNzRgk8xuqkimaII4Q9AuK8vPOuymxy"
-    let sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkNClJVUmIzQ3BxR2dKelpLdWFZOXpIc0xoK25uOCtJN2R4aVZ6a1VGUTVBWW5ZRFI3RkYvV0xWc2c3MjRyS1MzQ01yL3FUZnQ2QU1xL3VzQUpwcFAvTWIyK2xGWm5jRzZ5aUVRdz0NCnRydXN0ZWQgY29tbWVudDogdmVyc2lvbjoxLjIuMw0KdnVXOXZWRzBhSnk5V3dhWFFiVXFnK3FkWXMvWFUwS3UrWG9OVy82YWhzU2V5cW5FZ0w1aEttTmJFenRBM25xNjZpWWxwVm5WZnNLbXFoOG5MRlJsRFE9PQ0K"
-    assert verified("example",pk,sig,"1.2.3")
-    assert !verified("tampered",pk,sig,"1.2.3")
-    assert !verified("example",pk,sig,"1.2.4")
-    assert !newer(VERSION) && !newer("1.2.3/evil") && newer("99.0.0")
 }

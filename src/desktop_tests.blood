@@ -1,0 +1,123 @@
+namespace sonar
+
+priv fn sample_endpoint() -> Endpoint {
+    Endpoint { host: "127.0.0.1", port: 41234, tls: false }
+}
+
+priv fn sample_devices() -> Vec<Device> {
+    [
+        Device { id: "headset", name: "Headset", input: false },
+        Device { id: "speaker", name: "Speakers", input: false },
+        Device { id: "other", name: "Monitor", input: false },
+        Device { id: "mic", name: "USB Mic", input: true },
+    ]
+}
+
+priv fn stream_routes(monitoring: str, streaming: str) -> std.json.Value {
+    std.json.Value.parse("[{\"streamRedirectionId\":\"monitoring\",\"deviceId\":\"$monitoring\"},{\"streamRedirectionId\":\"streaming\",\"deviceId\":\"$streaming\"},{\"streamRedirectionId\":\"mic\",\"deviceId\":\"mic\"}]") ?? .Null
+}
+
+priv fn classic_routes(game: str, chat: str, media: str, aux: str, mic: str) -> std.json.Value {
+    std.json.Value.parse("[{\"id\":\"game\",\"deviceId\":\"$game\"},{\"id\":\"chat\",\"deviceId\":\"$chat\"},{\"id\":\"media\",\"deviceId\":\"$media\"},{\"id\":\"aux\",\"deviceId\":\"$aux\"},{\"id\":\"mic\",\"deviceId\":\"$mic\"}]") ?? .Null
+}
+
+test "tray icon sizing clamps DPI metrics and scales profile bitmaps cleanly" {
+    assert tray_icon_size(0, 0) == 16
+    assert tray_icon_size(16, 16) == 16
+    assert tray_icon_size(24, 24) == 24
+    assert tray_icon_size(32, 32) == 32
+    assert tray_icon_size(128, 128) == 64
+
+    let (p16, m16) = render_profile_icon(.Dev, 16)
+    assert p16.len() == 256 && m16.len() == 32
+    assert p16[0] == 0xff155bcbu32
+
+    let (p24, m24) = render_profile_icon(.Mock, 24)
+    assert p24.len() == 576 && m24.len() == 96
+    assert p24[0] == 0xff7341c4u32
+
+    let (p32, m32) = render_profile_icon(.Dev, 32)
+    assert p32.len() == 1024 && m32.len() == 128
+}
+
+test "streamer mode uses speaker tray icon only when connected personal output matches second device" {
+    let prefs = Settings { first: "headset", second: "speaker" }
+    let disconnected = State { classic: false, server: .None, devices: sample_devices(), routes: stream_routes("speaker", "speaker") }
+    assert !using_speaker(disconnected, prefs)
+
+    let speaker_state = State { classic: false, server: .Some(sample_endpoint()), devices: sample_devices(), routes: stream_routes("speaker", "headset") }
+    assert using_speaker(speaker_state, prefs)
+
+    let headset_state = State { classic: false, server: .Some(sample_endpoint()), devices: sample_devices(), routes: stream_routes("headset", "speaker") }
+    assert !using_speaker(headset_state, prefs)
+
+    let other_state = State { classic: false, server: .Some(sample_endpoint()), devices: sample_devices(), routes: stream_routes("other", "speaker") }
+    assert !using_speaker(other_state, prefs)
+
+    let unset = Settings { first: "headset", second: "" }
+    assert !using_speaker(speaker_state, unset)
+
+    assert tray_icon_kind(TrayAppearance { light_taskbar: false, using_speaker: false }) == .HeadsetDark
+    assert tray_icon_kind(TrayAppearance { light_taskbar: true, using_speaker: false }) == .HeadsetLight
+    assert tray_icon_kind(TrayAppearance { light_taskbar: false, using_speaker: true }) == .SpeakerDark
+    assert tray_icon_kind(TrayAppearance { light_taskbar: true, using_speaker: true }) == .SpeakerLight
+}
+
+test "classic mode uses speaker tray icon only when all four playback outputs match second device" {
+    let prefs = Settings { first: "headset", second: "speaker" }
+    let all_speaker = State {
+        classic: true
+        server: .Some(sample_endpoint())
+        devices: sample_devices()
+        routes: classic_routes("speaker", "speaker", "speaker", "speaker", "mic")
+    }
+    assert using_speaker(all_speaker, prefs)
+
+    // Any single playback channel differing from second device keeps the headset icon.
+    let mixed_chat = State { classic: true, server: .Some(sample_endpoint()), devices: sample_devices(), routes: classic_routes("speaker", "headset", "speaker", "speaker", "mic") }
+    let mixed_media = State { classic: true, server: .Some(sample_endpoint()), devices: sample_devices(), routes: classic_routes("speaker", "speaker", "other", "speaker", "mic") }
+    let mixed_aux = State { classic: true, server: .Some(sample_endpoint()), devices: sample_devices(), routes: classic_routes("speaker", "speaker", "speaker", "headset", "mic") }
+    assert !using_speaker(mixed_chat, prefs)
+    assert !using_speaker(mixed_media, prefs)
+    assert !using_speaker(mixed_aux, prefs)
+
+    let disconnected = State { classic: true, server: .None, devices: sample_devices(), routes: classic_routes("speaker", "speaker", "speaker", "speaker", "mic") }
+    assert !using_speaker(disconnected, prefs)
+}
+
+test "tray tooltip reflects active output or connection status and truncates safely to 127 UTF-16 units" {
+    let disconnected = State { status: "Sonar 연결 중..." }
+    assert tray_tooltip(.Production, disconnected) == "Better Sonar - Sonar 연결 중..."
+
+    let stream = State { classic: false, server: .Some(sample_endpoint()), devices: sample_devices(), routes: stream_routes("speaker", "headset"), status: "Sonar for Streamers" }
+    assert tray_tooltip(.Production, stream) == "Better Sonar - Speakers"
+    assert tray_tooltip(.Dev, stream) == "Better Sonar Dev - Speakers"
+
+    let classic_uniform = State { classic: true, server: .Some(sample_endpoint()), devices: sample_devices(), routes: classic_routes("speaker", "speaker", "speaker", "speaker", "mic"), status: "일반 모드" }
+    assert tray_tooltip(.Production, classic_uniform) == "Better Sonar - Speakers"
+
+    let classic_mixed = State { classic: true, server: .Some(sample_endpoint()), devices: sample_devices(), routes: classic_routes("speaker", "headset", "speaker", "speaker", "mic"), status: "일반 모드" }
+    assert tray_tooltip(.Production, classic_mixed) == "Better Sonar - 일반 모드"
+
+    let tray = Vec.filled<u64>(122, 0)
+    let long = ""
+    for _ in 0..140 { long = "${long}A" }
+    set_tray_tip(mut tray, long)
+    // Unit 126 is 'A', unit 127 must remain NUL terminator.
+    let expected_a: u8 = 'A'
+    assert ((tray[5 + 126 / 4] >> ((126 % 4) * 16)) & 0xffffu64) == expected_a.to_u64()
+    assert ((tray[5 + 127 / 4] >> ((127 % 4) * 16)) & 0xffffu64) == 0
+}
+
+@target(os: "windows")
+test "embedded tray PNG assets decode into valid Win32 icons at multiple DPI sizes" {
+    provide { Win } {
+        for kind in [TrayIconKind.HeadsetDark, TrayIconKind.HeadsetLight, TrayIconKind.SpeakerDark, TrayIconKind.SpeakerLight] {
+            for size in [16u64, 24u64, 32u64] {
+                let handle = icon_from_png(kind, size)
+                assert handle != 0
+                assert Win.destroy_icon(handle) != 0
+            }
+        }
+    }
+}

@@ -80,6 +80,21 @@ replace_app:
     SetErrorLevel 1
     Abort
   ${EndIf}
+  File /oname=vcruntime140.dll.new "${VCRUNTIME}"
+  StrCpy $1 30
+replace_vcruntime:
+  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\vcruntime140.dll.new", w "$INSTDIR\vcruntime140.dll", i ${REPLACE_EXISTING_WRITE_THROUGH}) i .r0'
+  ${If} $0 == 0
+    IntOp $1 $1 - 1
+    ${If} $1 > 0
+      Sleep 200
+      Goto replace_vcruntime
+    ${EndIf}
+    Delete "$INSTDIR\vcruntime140.dll.new"
+    MessageBox MB_OK|MB_ICONSTOP "Exit Better Sonar from the system tray and run setup again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   FileOpen $0 "$INSTDIR\installer-kind" w
   FileWrite $0 "nsis"
   FileClose $0
@@ -103,6 +118,7 @@ FunctionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "$INSTDIR\better-sonar.exe"
+  Delete "$INSTDIR\vcruntime140.dll"
   Delete "$INSTDIR\installer-kind"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"

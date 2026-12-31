@@ -1,6 +1,6 @@
 namespace sonar
 
-extern service Http {
+extern service WinHttp {
     fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
     fn timeout(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
     fn connect(h: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
@@ -12,6 +12,21 @@ extern service Http {
     fn read(h: u64, @ptr mut data: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData"
     fn close(h: u64) -> i32 = "WinHttpCloseHandle"
     fn sleep(ms: u32) = "Sleep"
+}
+
+service Http {
+    fn transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<Vec<u8>>
+    fn sleep(ms: u32)
+}
+
+layer Http.Live: Http needs { WinHttp } {
+    fn transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<Vec<u8>> {
+        win_transfer(server, verb, path, limit)
+    }
+
+    fn sleep(ms: u32) {
+        WinHttp.sleep(ms)
+    }
 }
 
 priv struct Endpoint { host: str, port: u16, tls: bool }
@@ -31,50 +46,41 @@ priv fn endpoint(address: str, tls: bool) -> Option<Endpoint> {
 }
 
 priv fn request(server: Endpoint, verb: str, path: str) -> Option<str> needs { Http } {
-    let .Some(bytes) = transfer(server,verb,path,4194304) else { return .None }
+    let .Some(bytes) = Http.transfer(server,verb,path,4194304) else { return .None }
     .Some(bytes.to_str() ?? "")
 }
 
-priv fn transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<Vec<u8>> needs { Http } {
+priv fn win_transfer(server: Endpoint, verb: str, path: str, limit: u64) -> Option<Vec<u8>> needs { WinHttp } {
     let release = server.host == "github.com"
-    let session = Http.open(wide("Better Sonar").view_of(), 1, 0, 0, 0)
+    let session = WinHttp.open(wide("Better Sonar").view_of(), 1, 0, 0, 0)
     if session == 0 { return .None }
-    defer { let _ = Http.close(session) }
-    if release { let _ = Http.timeout(session,5000,10000,10000,30000) } else if Http.timeout(session, 800, 800, 1000, 1000) == 0 { return .None }
-    let conn = Http.connect(session, wide(server.host).view_of(), server.port, 0)
+    defer { let _ = WinHttp.close(session) }
+    if release { let _ = WinHttp.timeout(session,5000,10000,10000,30000) } else if WinHttp.timeout(session, 800, 800, 1000, 1000) == 0 { return .None }
+    let conn = WinHttp.connect(session, wide(server.host).view_of(), server.port, 0)
     if conn == 0 { return .None }
-    defer { let _ = Http.close(conn) }
+    defer { let _ = WinHttp.close(conn) }
     let flags: u32 = if server.tls { 0x00800000 } else { 0 }
-    let req = Http.request(conn, wide(verb).view_of(), wide(path).view_of(), 0, 0, 0, flags)
+    let req = WinHttp.request(conn, wide(verb).view_of(), wide(path).view_of(), 0, 0, 0, flags)
     if req == 0 { return .None }
-    defer { let _ = Http.close(req) }
+    defer { let _ = WinHttp.close(req) }
     // GG uses a self-signed certificate. Never follow a redirect with this exception.
     let redirects = if release { 1u32 } else { 0u32 }
-    if Http.option(req, 88, mut redirects, 4) == 0 { return .None }
+    if WinHttp.option(req, 88, mut redirects, 4) == 0 { return .None }
     if server.tls && !release {
         let security = 0x3300u32
-        if Http.option(req, 31, mut security, 4) == 0 { return .None }
+        if WinHttp.option(req, 31, mut security, 4) == 0 { return .None }
     }
-    if Http.send(req, 0, 0, 0, 0, 0, 0) == 0 || Http.receive(req, 0) == 0 { return .None }
+    if WinHttp.send(req, 0, 0, 0, 0, 0, 0) == 0 || WinHttp.receive(req, 0) == 0 { return .None }
     let code = 0u32
     let size = 4u32
-    if Http.status(req, 0x20000013, 0, mut code, mut size, 0) == 0 || code < 200 || code >= 300 { return .None }
+    if WinHttp.status(req, 0x20000013, 0, mut code, mut size, 0) == 0 || code < 200 || code >= 300 { return .None }
     let bytes = Vec.new<u8>()
     let buf = Vec.filled<u8>(8192, 0)
     while bytes.len() <= limit {
         let count = 0u32
-        if Http.read(req, mut buf.view_of_mut(), 8192, mut count) == 0 { return .None }
+        if WinHttp.read(req, mut buf.view_of_mut(), 8192, mut count) == 0 { return .None }
         if count == 0 { return .Some(bytes) }
         bytes.push_bytes(buf.view_range(0, count.to_u64()))
     }
     .None
-}
-
-test "discovery rejects remote hosts, credentials and embedded paths" {
-    assert endpoint("127.0.0.1:1234", true) is .Some(_)
-    assert endpoint("http://localhost:1234/", false) is .Some(_)
-    assert endpoint("http://127.0.0.1:80@evil.com", false) is .None
-    assert endpoint("http://localhost:80/path", false) is .None
-    assert endpoint("10.0.0.1:443", true) is .None
-    assert endpoint("https://localhost:443", false) is .None
 }

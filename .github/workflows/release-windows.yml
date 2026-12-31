@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,10 +16,28 @@ jobs:
   package:
     needs: checks
     runs-on: windows-2025
+    outputs:
+      digest: ${{ steps.checksums.outputs.digest }}
     steps:
+      - name: Configure Git LF line endings
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           persist-credentials: false
+
+      - name: Configure Blood cache and build environment
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'blood-cache'
+          $store = Join-Path $env:RUNNER_TEMP 'blood-store'
+          New-Item -ItemType Directory -Force -Path $cache, $store | Out-Null
+          "BLOOD_CACHE_DIR=$cache" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "BLOOD_DB=$store" | Add-Content -LiteralPath $env:GITHUB_ENV
+          'SOURCE_DATE_EPOCH=1700000000' | Add-Content -LiteralPath $env:GITHUB_ENV
 
       - name: Install Blood
         run: ./scripts/install-blood.ps1
@@ -27,10 +46,31 @@ jobs:
         run: choco install nsis --no-progress -y
 
       - name: Build Windows installers
-        run: ./scripts/bundle-windows.ps1 -Tag $env:GITHUB_REF_NAME
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            ./scripts/bundle-windows.ps1 -Tag $env:GITHUB_REF_NAME
+          } else {
+            ./scripts/bundle-windows.ps1
+          }
 
       - name: Verify installation and upgrade
         run: ./scripts/test-windows-upgrade.ps1
+
+      - name: Record installer checksums
+        id: checksums
+        run: |
+          $sums = 'target/release/bundle/SHA256SUMS.txt'
+          $digest = (Get-FileHash -LiteralPath $sums -Algorithm SHA256).Hash.ToLowerInvariant()
+          "digest=$digest" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          @(
+            '### Windows installers',
+            '',
+            '```text',
+            (Get-Content -LiteralPath $sums -Raw).TrimEnd(),
+            '```',
+            '',
+            "SHA256SUMS digest: ``$digest``"
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -38,9 +78,11 @@ jobs:
           path: |
             target/release/bundle/Better.Sonar_*_x64-setup.exe
             target/release/bundle/Better.Sonar_*_x64_ko-KR.msi
+            target/release/bundle/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: windows-latest
     environment: release
@@ -49,6 +91,12 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
+          sparse-checkout: |
+            /package.blood
+            /scripts/publish-windows.ps1
+            /scripts/windows/sign.ps1
+            /scripts/windows/updater.pub
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -56,9 +104,10 @@ jobs:
           name: windows-installers
           path: target/release/bundle
 
-      - name: Sign installers and create draft release
+      - name: Verify checksums, sign installers and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           BETTER_SONAR_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           BETTER_SONAR_SIGNING_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/publish-windows.ps1 -Tag $env:GITHUB_REF_NAME
+          BUNDLE_DIGEST: ${{ needs.package.outputs.digest }}
+        run: ./scripts/publish-windows.ps1 -Tag $env:GITHUB_REF_NAME -ExpectedDigest $env:BUNDLE_DIGEST

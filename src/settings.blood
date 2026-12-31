@@ -100,7 +100,7 @@ priv fn shortcut(text: str) -> Option<(u32,u32)> {
                 let name = name.strip_prefix("KEY") ?? (name.strip_prefix("DIGIT") ?? name.clone())
                 if name.len() == 1 {
                     let b = name.byte(0)
-                    if (b >= 65 && b <= 90) || (b >= 48 && b <= 57) { keycode = b.to_u32() }
+                    if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { keycode = b.to_u32() }
                 } else {
                     let n = std.num.parse_u64(name.strip_prefix("F") ?? "") ?? 0
                     if n >= 1 && n <= 24 { keycode = 111 + n.to_u32() }
@@ -111,14 +111,4 @@ priv fn shortcut(text: str) -> Option<(u32,u32)> {
     }
     if keycode == 0 { return .None }
     .Some((mods | 0x4000, keycode))
-}
-
-test "existing settings round trip without resetting layout or escaped device IDs" {
-    let s = Settings { first: "장치\\a\"b", startup: true, media: false, order: [1,0,2,3,4,5] }
-    let parsed = settings(std.json.Value.parse(serialize(s)) ?? .Null)
-    assert parsed.first == s.first && parsed.order[0] == 1 && parsed.startup && !parsed.media
-    let invalid = settings(std.json.Value.parse(serialize(s).replace("Master", "Game")) ?? .Null)
-    assert invalid.order[0] == 0 && invalid.first == s.first
-    assert shortcut("Ctrl+Alt+F9") is .Some(pair) && pair == (16387u32,120u32)
-    assert shortcut("AudioVolumeUp") is .None
 }

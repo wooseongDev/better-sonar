@@ -1,4 +1,5 @@
 /artifacts/
 /target
+/.toolchain/
 *.log
 .DS_Store

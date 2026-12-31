@@ -1,0 +1,17 @@
+namespace sonar
+
+test "profiles isolate settings, tray ownership and shortcuts even with legacy settings" {
+    let s = settings(std.json.Value.parse(r#"{"mediaKeysEnabled":true,"autostart":true}"#) ?? .Null)
+    assert global_keys(.Production,s) && !global_keys(.Dev,s) && !global_keys(.Mock,s)
+    s.dev_hotkeys = true
+    let saved = settings(std.json.Value.parse(serialize(s)) ?? .Null)
+    assert global_keys(.Dev,saved) && !global_keys(.Mock,saved)
+    assert instance_name(.Production) == r#"Local\BetterSonar.Instance"#
+    assert instance_name(.Dev) != instance_name(.Production) && instance_name(.Dev) != instance_name(.Mock)
+    assert settings_folder(.Production,"user") == "user/dev.wooseong.better-sonar"
+    assert settings_folder(.Dev,"user") == "user/dev.wooseong.better-sonar.dev"
+    assert settings_folder(.Mock,"user") == "user/dev.wooseong.better-sonar.mock"
+    assert server_root(.Mock,"live","") is .None
+    assert server_root(.Mock,"live","fixture") is .Some(mock) && mock == "fixture"
+    assert server_root(.Production,"live","fixture") is .Some(prod) && prod == "live"
+}

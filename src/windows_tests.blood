@@ -1,0 +1,14 @@
+namespace sonar
+
+test "a queued double-click supersedes both tray menus without losing worker results" {
+    let queue = std.VecDeque.new<Event>()
+    let actions = std.VecDeque.new<Event>()
+    queue.push_back(Event { msg: TRAY, wp: 1, lp: RIGHT_UP })
+    queue.push_back(Event { msg: JOB_DONE, wp: 42 })
+    queue.push_back(Event { msg: WM_TIMER, wp: 2 })
+    queue.push_back(Event { msg: TRAY, wp: 1, lp: LEFT_DOUBLE })
+    drain_events(mut queue,mut actions)
+    assert actions.pop_front() is .Some(done) && done.msg == JOB_DONE && done.wp == 42
+    assert actions.pop_front() is .Some(click) && click.msg == TRAY && click.lp == LEFT_DOUBLE
+    assert actions.len() == 0
+}

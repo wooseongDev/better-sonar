@@ -1,0 +1,5 @@
+namespace sonar
+
+test "installation marker is resolved beside the Windows executable" {
+    assert executable_dir(r#"C:\Program Files\Better Sonar\better-sonar.exe"#) == "C:/Program Files/Better Sonar"
+}

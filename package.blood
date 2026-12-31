@@ -1,20 +1,27 @@
 Package {
     name: "sonar"
-    version: "0.0.13"
+    version: "0.0.14"
+    toolchain: "0.0.28"
     entry: "sonar.main"
+    caps: [.Env, .Fs]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.tokens", source: .Blood },
     ]
+    batches: [
+        Batch { name: "sonar", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] },
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] },
+    ]
+    unloaded: ["tools/*.blood"]
     windows: Windows { icon: "assets/icon.ico", product: "Better Sonar", description: "Better Sonar" }
     ffi: Ffi {
         symbols: [
             "sonar_proc", "sonar_worker", "AppendMenuW", "CreateMutexW",
-            "CreateIcon", "DestroyIcon",
+            "CreateIcon", "CreateIconFromResourceEx", "DestroyIcon",
             "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyMenu",
             "FindWindowW", "GetCursorPos", "GetDoubleClickTime", "GetLastError",
-            "GetModuleFileNameW", "GetModuleHandleW", "GetWindowLongPtrW", "KillTimer",
-            "LoadIconW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
+            "GetModuleFileNameW", "GetModuleHandleW", "GetSystemMetrics", "GetWindowLongPtrW", "KillTimer",
+            "LoadIconW", "LoadImageW", "MessageBoxW", "PostMessageW", "QueueUserWorkItem",
             "RegDeleteKeyValueW", "RegGetValueW", "RegisterHotKey", "RegisterWindowMessageW",
             "RegSetKeyValueW", "SetForegroundWindow", "SetTimer", "SetWindowLongPtrW",
             "Shell_NotifyIconW", "ShellExecuteW", "Sleep", "TrackPopupMenu", "EndMenu",

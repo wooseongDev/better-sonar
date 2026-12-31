@@ -118,10 +118,10 @@ priv fn encode_id(id: str) -> str {
     let out = Vec.new<u8>()
     for i in 0..id.len() {
         let b = id.byte(i)
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46 || b == 126 {
+        if (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_' || b == '.' || b == '~' {
             out.push(b)
         } else {
-            out.push(37)
+            out.push('%')
             out.push_hex(b.to_u64(), 2, .Upper)
         }
     }
@@ -173,23 +173,4 @@ priv fn adjust(server: Endpoint, i: u64, mix: u64, action: str, value: u64) -> b
     if request(server,"PUT",path) is .None { return false }
     let .Some(after) = level(get(server,base),i,mix) else { return false }
     if action == "mute" { after.muted != old.muted } else { after.percent == n }
-}
-
-test "chat and microphone levels stay isolated when another level is malformed" {
-    let raw = std.json.Value.parse(r#"{"devices":{"game":{"stream":{"monitoring":{"volume":1.1,"muted":false}}},"chatRender":{"stream":{"monitoring":{"volume":0.7,"muted":false}}},"chatCapture":{"stream":{"streaming":{"volume":0.45,"muted":true}}}}}"#) ?? .Null
-    assert level(raw, 1, 0) is .None
-    assert level(raw, 2, 0) is .Some(chat) && chat.percent == 70
-    assert level(raw, 5, 1) is .Some(mic) && mic.percent == 45 && mic.muted
-    assert level(raw, 5, 0) is .None
-    assert encode_id("a/b +") == "a%2Fb%20%2B"
-}
-
-test "classic, personal and broadcast levels stay independent" {
-    let raw = std.json.Value.parse(r#"{"masters":{"classic":{"volume":0.42,"muted":true},"stream":{"monitoring":{"volume":0.6,"muted":false},"streaming":{"volume":0.8,"muted":true}}}}"#) ?? .Null
-    assert level(raw,0,2) is .Some(c) && c.percent == 42 && c.muted
-    assert level(raw,0,0) is .Some(p) && p.percent == 60 && !p.muted
-    assert level(raw,0,1) is .Some(s) && s.percent == 80 && s.muted
-    let routes = std.json.Value.parse(r#"[{"id":"chat","deviceId":"headset"},{"id":"mic","deviceId":"usb"},{"id":"game","deviceId":"speakers"}]"#) ?? .Null
-    let state = State { classic: true, routes }
-    assert current(state,0) == "speakers" && current(state,1) == "headset" && current(state,2) == "usb"
 }
