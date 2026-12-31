@@ -1,0 +1,4 @@
+// Generated from package.blood by tools/sync_version.blood.
+namespace sonar
+
+priv const VERSION: str = "0.0.13"

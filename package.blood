@@ -12,6 +12,7 @@ Package {
         Batch { name: "sonar", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] },
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] },
     ]
+    unloaded: ["tools/*.blood"]
     windows: Windows { icon: "assets/icon.ico", product: "Better Sonar", description: "Better Sonar" }
     ffi: Ffi {
         symbols: [
@@ -28,6 +29,7 @@ Package {
             "WinHttpOpenRequest", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpReceiveResponse",
             "WinHttpSendRequest", "WinHttpSetOption", "WinHttpSetTimeouts",
         ]
+    unloaded: ["tools/*.blood"]
         windows: Link {
             libs: ["user32", "shell32", "winhttp", "advapi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]

@@ -41,6 +41,7 @@ jobs:
       - name: Install Blood
         run: ./scripts/install-blood.ps1
 
+      - run: blood run tools/sync_version.blood -- --check
       - run: blood check --all-errors
       - run: blood lint
       - run: blood lint --dead --entry sonar.main --entry sonar.dev.main --entry sonar.mock.main

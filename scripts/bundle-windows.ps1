@@ -88,10 +88,13 @@ try {
     if (-not $versionMatch.Success) { throw 'Could not read version from package.blood.' }
     $version = $versionMatch.Groups[1].Value
     if ($Tag -and $Tag -cne "v$version") { throw "Tag '$Tag' must match package.blood version '$version'" }
+    $blood = Find-Blood $repo $manifest
+    Invoke-Checked $blood @('run', 'tools/sync_version.blood', '--', '--check')
+    $versionSource = Get-Content -LiteralPath 'src/version.blood' -Raw
     $updater = Get-Content -LiteralPath 'src/update.blood' -Raw
     $key = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content 'scripts/windows/updater.pub' -Raw)))
     $publicKey = ($key.Trim() -split '\r?\n')[-1]
-    if (!$updater.Contains("const VERSION: str = `"$version`"") -or !$updater.Contains("const PUBLIC_KEY: str = `"$publicKey`"")) {
+    if (!$versionSource.Contains("const VERSION: str = `"$version`"") -or !$updater.Contains("const PUBLIC_KEY: str = `"$publicKey`"")) {
         throw 'The Blood updater version and verification key must match package.blood and updater.pub.'
     }
 
@@ -99,7 +102,6 @@ try {
         Write-Host "[2/5] Building release executable for Better Sonar $version..."
         $env:BLOOD_CPU = 'x86-64'
         if (-not $env:SOURCE_DATE_EPOCH) { $env:SOURCE_DATE_EPOCH = '1700000000' }
-        $blood = Find-Blood $repo $manifest
         $null = New-Item -ItemType Directory -Force 'target/release'
         Invoke-Checked $blood @('build', '--release', '-o', 'target/release/better-sonar.exe')
         $Binary = 'target/release/better-sonar.exe'

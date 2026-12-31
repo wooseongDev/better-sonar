@@ -1,0 +1,48 @@
+// Syncs src/version.blood from the version field in package.blood.
+namespace sonar_sync_version
+
+priv fn parse_version(manifest: str) -> Option<str> {
+    for raw in manifest.replace("\r\n", "\n").split("\n") {
+        let line = raw.trim()
+        let .Some(rest) = (try line.strip_prefix("version:")).ok() else { continue }
+        let value = rest.trim()
+        let .Some(inner) = (try value.strip_prefix("\"")).ok() else { continue }
+        let .Some(version) = (try inner.strip_suffix("\"")).ok() else { continue }
+        if !version.is_empty() { return .Some(version.clone()) }
+    }
+    .None
+}
+
+priv fn render(version: str) -> str {
+    "// Generated from package.blood by tools/sync_version.blood.\nnamespace sonar\n\npriv const VERSION: str = \"$version\"\n"
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let check_only = std.sys.Env.arg(0).unwrap_or("") == "--check"
+    let .Some(manifest) = (try std.sys.Fs.read_text("package.blood")).ok() else {
+        std.sys.Stdio.eprintln("sync_version: failed to read package.blood")
+        return 1
+    }
+    let .Some(version) = parse_version(manifest) else {
+        std.sys.Stdio.eprintln("sync_version: could not find version in package.blood")
+        return 1
+    }
+    let expected = render(version)
+    let current = (try std.sys.Fs.read_text("src/version.blood")).ok().unwrap_or("")
+    if current == expected { return 0 }
+    if check_only {
+        std.sys.Stdio.eprintln("sync_version: src/version.blood is out of sync with package.blood ($version). Run `blood run tools/sync_version.blood`.")
+        return 1
+    }
+    let bytes = Vec.new<u8>()
+    bytes.push_str(expected)
+    if !(try std.sys.Fs.write_atomic("src/version.blood", bytes.view_of())).is_ok() {
+        std.sys.Stdio.eprintln("sync_version: failed to write src/version.blood")
+        return 1
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}
