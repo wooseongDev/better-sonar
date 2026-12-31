@@ -13,7 +13,33 @@ $server = $null
 Push-Location $repo
 try {
     if (!$NoBuild) {
-        $env:PATH = "$repo\target\tools\blood\bin;$repo\target\tools\llvm\bin;$env:PATH"
+        if (Test-Path -LiteralPath (Join-Path $repo 'target/tools/blood')) {
+            throw 'Remove legacy target/tools/blood (its bundled migrations/*.blood conflict with blood check) and run ./scripts/install-blood.ps1.'
+        }
+        $manifest = Get-Content -LiteralPath (Join-Path $repo 'package.blood') -Raw
+        $pinMatch = [regex]::Match($manifest, '(?m)^\s*toolchain:\s*"([^"]+)"\s*$')
+        $extraPaths = @()
+        if ($pinMatch.Success) {
+            $localBloodBin = Join-Path $repo ".toolchain/$($pinMatch.Groups[1].Value)/bin"
+            if (Test-Path -LiteralPath (Join-Path $localBloodBin 'blood.exe') -PathType Leaf) {
+                $extraPaths += $localBloodBin
+            }
+        }
+        foreach ($llvmCandidate in @(
+            (Join-Path $repo 'target/tools/llvm/bin'),
+            "$env:ProgramFiles\LLVM\bin"
+        )) {
+            if (Test-Path -LiteralPath (Join-Path $llvmCandidate 'clang.exe') -PathType Leaf) {
+                $extraPaths += $llvmCandidate
+                break
+            }
+        }
+        if ($extraPaths.Count -gt 0) {
+            $env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
+        }
+        if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
+            throw 'Blood toolchain not found. Run ./scripts/install-blood.ps1 first.'
+        }
         $env:BLOOD_CPU = 'x86-64'
         if (!$originalCache -and (Test-Path "$repo/target/tools/llvm/bin/clang.exe")) {
             # Blood caches absolute Clang header paths. Keep local LLVM separate from system builds.
